@@ -64,12 +64,24 @@ final class IPCVerificationSummaryTests: XCTestCase {
     }
 
     func test_checks_acceptsTheShapesAModelActuallySends() {
-        // A JSON array the model wrote out as text, and a whitespace-separated
-        // list. Both are what a plural argument named `checks` invites, and
-        // neither is worth a refusal. (A *real* JSON array is now flattened to
-        // the comma form before it gets here — see `IPCToolRegistryTests`.)
+        // A JSON array the model wrote out as text is worth decoding rather
+        // than refusing. (A *real* JSON array is flattened to the comma form
+        // before it gets here — see `IPCToolRegistryTests`.)
         XCTAssertEqual(checks(#"["rspec", "rubocop"]"#), ["rspec", "rubocop"])
-        XCTAssertEqual(checks("rspec rubocop"), ["rspec", "rubocop"])
+        XCTAssertEqual(checks("['rspec', 'rubocop']"), ["rspec", "rubocop"])
+    }
+
+    /// A check name is the user's, from `verification.yaml`, and spaces in it
+    /// are legal — the runner matches names exactly. This used to split on
+    /// whitespace as well as commas, so `checks: ["unit tests"]` reached the
+    /// runner as `unit` and `tests` and was refused for two checks nobody
+    /// declared. Whitespace is therefore not a separator; "rspec rubocop" is
+    /// one name, and the runner's refusal lists the declared ones.
+    func test_checks_keepsSpacesInsideAName() {
+        XCTAssertEqual(checks(#"["unit tests", "lint"]"#), ["unit tests", "lint"])
+        XCTAssertEqual(checks("unit tests,lint"), ["unit tests", "lint"])
+        XCTAssertEqual(checks(" unit tests , lint "), ["unit tests", "lint"])
+        XCTAssertEqual(checks("rspec rubocop"), ["rspec rubocop"])
     }
 
     func test_checks_absentOrEmptyMeansAllOfThem() {

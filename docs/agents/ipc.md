@@ -77,7 +77,9 @@ lives in `IPCToolRegistry.swift`, which is one of the two files from `Models/IPC
 into `AtelierMCP`,
 so the helper calls it and the app's tests assert it. The rule is that each JSON type gets
 the spelling this surface's own readers already parse — a boolean becomes `"true"`/`"false"`,
-an array becomes the comma-separated form `parseList` takes (elements by the same rules), an
+an array becomes the comma-separated form `parseList` takes (elements by the same rules; commas
+are its only separator, so a check named `unit tests` survives — it used to split on whitespace
+too), an
 object becomes compact JSON, and **null is dropped**, because "absent" is what a null
 argument means and every optional read here treats absent and empty alike. It replaced
 `value as? String ?? String(describing: value)`, whose comment claimed a non-string was

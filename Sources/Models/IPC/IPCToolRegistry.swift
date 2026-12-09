@@ -1654,12 +1654,33 @@ extension IPC {
         /// `TaskSummary.tags(from:)` were byte-identical copies of this and now
         /// both call it — three spellings of one convention was the shape this
         /// file exists to end.
+        ///
+        /// **Commas separate; whitespace does not.** A check name is the
+        /// user's, from `verification.yaml`, and `unit tests` is a legal one
+        /// that the runner matches exactly. This used to split on whitespace
+        /// and on every quote and bracket too, so `checks: ["unit tests"]`
+        /// reached the runner as `unit` and `tests`. Text that decodes as a
+        /// JSON array is read as one, elements by `render`'s rules; anything
+        /// else is split on commas, each piece trimmed of whitespace and of the
+        /// brackets and quotes at its ends. A real JSON array never arrives
+        /// here as JSON — `strings(fromJSON:)` joins it with commas first — so
+        /// a comma inside one element is the one spelling this cannot keep.
         static func parseList(_ raw: String?) -> [String] {
             guard let raw else { return [] }
-            let separators = CharacterSet(charactersIn: ",[]\"'").union(.whitespacesAndNewlines)
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tokens: [String] = if trimmed.hasPrefix("["),
+                                      let data = trimmed.data(using: .utf8),
+                                      let array = try? JSONSerialization.jsonObject(with: data) as? [Any]
+            {
+                array.compactMap(render)
+            } else {
+                trimmed.split(separator: ",").map {
+                    $0.trimmingCharacters(in: CharacterSet(charactersIn: "[]\"'").union(.whitespacesAndNewlines))
+                }
+            }
             var seen: Set<String> = []
             var result: [String] = []
-            for token in raw.components(separatedBy: separators) where !token.isEmpty {
+            for token in tokens where !token.isEmpty {
                 if seen.insert(token).inserted {
                     result.append(token)
                 }
@@ -1685,7 +1706,7 @@ extension IPC {
         /// `String(describing:)` renders it **"1"** — which `boolean(_:)` then
         /// refuses, reporting `received "1"` for an argument the agent spelled
         /// `true`. An `NSArray` rendered as `"(\n    rspec,\n    rubocop\n)"`,
-        /// and `parseList` splits on `,[]"'` but not on parentheses, so
+        /// and `parseList` did not split on parentheses, so
         /// `start_verification(checks: ["rspec"])` reached the runner as
         /// `["(", "rspec", ")"]` and was refused for an undeclared check named
         /// `(`. `NSNull` became the literal `"<null>"`, so `line: null` came back
