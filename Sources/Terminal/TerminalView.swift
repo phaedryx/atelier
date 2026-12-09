@@ -196,19 +196,19 @@ final class TerminalView: NSView {
         fatalError("init(coder:) is not supported")
     }
 
-    /// Explicitly free the ghostty surface and remove from registry.
-    /// Call this before removing from the cache to ensure the process is killed immediately.
+    /// Free the ghostty surface and remove the view from the registry.
+    ///
+    /// **Mandatory, not an optimisation.** `surfaceRegistry` holds every view
+    /// with a live surface strongly, so a view dropped from its owner without
+    /// this never deinits and its surface — a process and a Metal layer — leaks
+    /// for the life of the app. There is deliberately no `deinit` free: it
+    /// could only run once `surface` is already nil, so it was dead code that
+    /// read like a safety net.
     func destroy() {
         guard let surface else { return }
         Self.surfaceRegistry.removeValue(forKey: surface)
         ghostty_surface_free(surface)
         self.surface = nil
-    }
-
-    deinit {
-        if let surface {
-            ghostty_surface_free(surface)
-        }
     }
 
     /// Whether this surface refuses input.

@@ -2631,8 +2631,6 @@ final class TerminalSurfaceCache: ObservableObject {
     var terminalApp: () -> ghostty_app_t? = { TerminalApp.shared.app }
     /// Surface IDs that should respawn when closed (e.g., the agent).
     var respawnableIDs: Set<UUID> = []
-    /// Guards against concurrent respawns for the same surface ID.
-    private var respawning = Set<UUID>()
     /// Surface IDs where creation failed, with the command that was attempted.
     private(set) var failedSurfaces: [UUID: String] = [:]
     /// Tracks when each surface was created, for detecting immediate process death.
@@ -3094,14 +3092,13 @@ final class TerminalSurfaceCache: ObservableObject {
                 return
             }
 
-            guard !respawning.contains(id) else {
-                logger.detailed("Skipping concurrent respawn for surface \(id)")
-                return
-            }
             guard let params = surfaceParams[id],
                   let app = TerminalApp.shared.app else { return }
 
-            respawning.insert(id)
+            // No re-entrancy guard: everything from here to the publish below is
+            // synchronous on the main actor, and the `.terminalSurfaceClosed`
+            // observer hops through a `Task`, so a close fired by `destroy()`
+            // cannot land until this has finished.
             // Free the old surface before the replacement is built.
             // `TerminalView.surfaceRegistry` holds views strongly, keyed by
             // surface pointer, and only `destroy()` removes the entry — so a
@@ -3118,7 +3115,6 @@ final class TerminalSurfaceCache: ObservableObject {
             let newView = TerminalView(app: app, workingDirectory: params.workingDirectory, command: params.command, initialInput: params.initialInput, environmentVars: params.environmentVars)
             register(newView, as: id)
             surfaces[id] = newView
-            respawning.remove(id)
             if newView.surface == nil {
                 logger.error("Respawn failed for surface \(id)")
                 failedSurfaces[id] = params.command ?? "(default shell)"
