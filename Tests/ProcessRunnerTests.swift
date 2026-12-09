@@ -357,4 +357,39 @@ final class ProcessRunnerTests: XCTestCase {
             "the grandchild outlived the deadline: only the direct child was signalled"
         )
     }
+
+    /// A cancel arriving after the child has exited and been reaped must still
+    /// reach the grandchild holding the pipe. `cancel()` used to return early
+    /// when the tracked process was no longer running, so a step shaped like
+    /// `server &` sat in the pump until its deadline — half an hour for an
+    /// initialization step — and the purge waiting on it timed out and removed
+    /// the worktree under a live server.
+    func testCancelReachesAGrandchildAfterTheChildWasReaped() {
+        XCTAssertTrue(
+            killSentinelStrays(),
+            "a stray from an earlier run would make this test meaningless"
+        )
+
+        let cancellation = ProcessRunner.Cancellation()
+        // Long enough that the child (`sh`) has exited and been reaped before
+        // the cancel lands — which is the case under test.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+            cancellation.cancel()
+        }
+
+        let start = Date()
+        _ = ProcessRunner.capture(
+            executable: "/bin/sh",
+            arguments: ["-c", "sleep \(sentinelSleep) &"],
+            timeout: 30,
+            cancellation: cancellation
+        )
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertLessThan(elapsed, 10, "the cancel did not reach the grandchild holding the pipe")
+        XCTAssertTrue(
+            waitForNoSentinelStrays(),
+            "the grandchild outlived the cancel: only the (already reaped) child was signalled"
+        )
+    }
 }

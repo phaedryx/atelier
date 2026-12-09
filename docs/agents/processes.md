@@ -95,6 +95,13 @@ is signalling a stranger:
   lands in its own group and survives this (verified), which it must, since it
   is meant to outlive the client command that started it.
 
+**`Cancellation.cancel` uses the same group kill, keyed on the pid rather than on
+`isRunning`.** A reaped leader is exactly the case the group exists for, and a cancel
+that returned early for one left the pump waiting on the grandchild until the deadline.
+The kill runs on a global-queue thread because it waits out a bounded grace before
+SIGKILL and `cancel()` is called from the main actor; bounded is what separates it from
+the detached drains above.
+
 Pick a deadline from `ProcessRunner.Timeout` rather than inlining a number:
 `local` for reads and ref-level writes, `network` for anything reaching a remote,
 `userCommand` for work whose size the user controls, `install` for package

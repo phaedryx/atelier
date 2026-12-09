@@ -412,7 +412,11 @@ update has been applied" something the method can wait for.
 **A purge cancels through `ProcessRunner.Cancellation`.** `Archiver.purge` calls
 `Initialization.Runner.cancel`, which terminates the running step's process *group* —
 `ProcessRunner`'s own kill, so a step that backgrounded a server goes with it — making
-`capture` return and the loop finish as `.cancelled`. The poll watches for the
+`capture` return and the loop finish as `.cancelled`. **That holds after the step's shell
+has already exited**: `Cancellation.cancel` keys the group kill on the pid, not on
+`isRunning`. It used to return early for a reaped leader, so `server &` — shell gone, server
+holding the pipe — kept `capture` waiting out `Timeout.install`, this poll gave up at 30s, and
+the archive removed the worktree under a live server. The poll watches for the
 `Cancellation` it fired leaving `running`, which `run`'s `defer` clears, so it observes the
 real end of the work rather than the signal, and it is bounded at 30s because a step wedged
 past SIGKILL must not block an archive forever.
