@@ -33,7 +33,8 @@ enum LossyStore {
     /// documented to preserve rather than re-seed. Conflating the two is how a
     /// failed read becomes a deletion.
     ///
-    /// Whenever anything is dropped, the original blob is preserved first.
+    /// Whenever anything is dropped — a top-level element, or one nested inside
+    /// it through `decodeLossyArray` — the original blob is preserved first.
     static func loadArray<T: Decodable>(
         _: T.Type,
         forKey key: String,
@@ -41,6 +42,15 @@ enum LossyStore {
         decoder: JSONDecoder = JSONDecoder()
     ) -> [T]? {
         guard let data = defaults.data(forKey: key) else { return nil }
+
+        // Counts every element `Lossy` drops at any depth — a workstream skipped
+        // inside `Project.init(from:)` as well as a project skipped here. Without
+        // it a nested drop left the top-level count whole, nothing was preserved,
+        // and the next save erased the record this type exists to protect.
+        let drops = DropCounter()
+        let previous = decoder.userInfo[DropCounter.userInfoKey]
+        decoder.userInfo[DropCounter.userInfoKey] = drops
+        defer { decoder.userInfo[DropCounter.userInfoKey] = previous }
 
         guard let wrapped = try? decoder.decode([Lossy<T>].self, from: data) else {
             // Not an array at all: nothing to salvage element-wise, and nothing
@@ -50,7 +60,7 @@ enum LossyStore {
         }
 
         let values = wrapped.compactMap(\.value)
-        guard values.count == wrapped.count else {
+        guard values.count == wrapped.count, drops.count == 0 else {
             preserve(data, forKey: key, in: defaults)
             return values.isEmpty ? nil : values
         }
@@ -72,7 +82,23 @@ struct Lossy<T: Decodable>: Decodable {
 
     init(from decoder: any Decoder) throws {
         value = try? T(from: decoder)
+        if value == nil {
+            (decoder.userInfo[DropCounter.userInfoKey] as? DropCounter)?.count += 1
+        }
     }
+}
+
+/// How many elements `Lossy` dropped during one `LossyStore.loadArray`, at any
+/// depth.
+///
+/// A reference type in `userInfo` because a nested `decodeLossyArray` runs
+/// inside some `init(from:)` that `loadArray` never sees, and a
+/// `KeyedDecodingContainer` has no `userInfo` to report through — the `Decoder`
+/// each `Lossy` element receives does. Decoding is synchronous on one thread,
+/// so the box needs no lock.
+final class DropCounter {
+    static let userInfoKey = CodingUserInfoKey(rawValue: "atelier.lossyStore.dropCounter")!
+    var count = 0
 }
 
 extension KeyedDecodingContainer {
