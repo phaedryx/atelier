@@ -114,6 +114,17 @@ fallback that used to stand there reached `removeWorktree`, `deleteLocalBranch`
 and `dispose` against the user's main checkout. `purgeOrphanWorktree` is the same
 operation for a worktree no workstream owns, with its own `orphanPurgeWarning`.
 
+**`removeWorktree` only overrules git for a worktree git has forgotten.** After `git worktree
+remove --force` it deletes the directory itself, because that is the only thing that ever cleans
+up an orphan. That fallback used to follow *every* refusal. Now a target that canonically
+contains the project directory is refused before git runs (equality was the only check, so a
+parent directory sailed through); a path `git worktree list` still names keeps git's refusal —
+which is what makes `git worktree lock` hold; and a directory with a `.git` that does not point
+into this repository's `<common-dir>/worktrees/` — another clone, another repository's worktree —
+is refused as not ours. A directory with no `.git` at all is still removed: that is what an
+interrupted removal leaves, and the orphan tests in `Tests/GitOperationsTests.swift` pin it. See
+`forgottenWorktreeRefusal`.
+
 **The warning is asked twice.** `PurgeConfirmation.present` computes it when the alert is raised,
 and `perform` runs the same probe again when the user clicks, because the agent goes on writing
 while they read and the purge goes straight to `worktree remove --force`. A changed answer raises

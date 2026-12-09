@@ -1316,6 +1316,18 @@ extension Git {
                     resolvedProject
                 )))
             }
+            // Equality alone let a target that *encloses* the project through: it
+            // is not the project directory, and `removeItem` took the project
+            // with it.
+            guard !resolvedProject.hasPrefix(resolvedWorktree.hasSuffix("/") ? resolvedWorktree : resolvedWorktree + "/") else {
+                logger.error(
+                    "[Atelier] Refusing to remove \(resolvedWorktree, privacy: .public): it contains the project directory \(resolvedProject, privacy: .public)"
+                )
+                return .failure(.refusing(command, String(
+                    format: NSLocalizedString("Refusing to remove %1$@: it contains the project directory %2$@.", comment: "removeWorktree refusal"),
+                    resolvedWorktree, resolvedProject
+                )))
+            }
 
             /// Whether the root `args` reports is `worktreePath` itself, rather than
             /// some enclosing directory. Every git probe below answers for the
@@ -1363,6 +1375,17 @@ extension Git {
                 in: projectPath
             )
 
+            // When git refused, the filesystem fallback below runs only for a
+            // directory git has genuinely forgotten and that is ours to forget.
+            if case let .failure(failure) = gitOutcome,
+               let refusal = forgottenWorktreeRefusal(
+                   worktreePath: worktreePath, resolvedWorktree: resolvedWorktree,
+                   projectPath: projectPath, command: command, gitFailure: failure
+               )
+            {
+                return .failure(refusal)
+            }
+
             // Clean up empty directories
             var removalError: Error?
             do {
@@ -1394,6 +1417,81 @@ extension Git {
                 worktreeDir.path,
                 removalError?.localizedDescription ?? NSLocalizedString("git reported success but the directory remains.", comment: "removeWorktree unexplained survivor")
             )))
+        }
+
+        /// Why the filesystem fallback in `removeWorktree` must not delete
+        /// `worktreePath` after git refused it — or nil when it may.
+        ///
+        /// The fallback exists for one case: a worktree git has already forgotten,
+        /// which `worktree remove` fails on every time and which nothing else ever
+        /// cleans up. It used to run after *every* refusal, which overruled git
+        /// exactly when git was right to refuse:
+        ///
+        /// - **A worktree git still knows** refused for a reason — `git worktree
+        ///   lock` is the user saying "keep this", and one `--force` honours it.
+        ///   So a path `worktree list` still names keeps git's verdict.
+        /// - **A directory whose `.git` belongs elsewhere** — another clone, or a
+        ///   worktree of another repository, sitting where an orphan was expected —
+        ///   is not ours. A `.git` *file* naming this repository's
+        ///   `<common-dir>/worktrees/` is what a forgotten worktree looks like;
+        ///   anything else with a `.git` is refused.
+        ///
+        /// A directory with **no** `.git` at all is still removed. That is what an
+        /// interrupted removal leaves, it is the case `purgeOrphanWorktree`'s
+        /// tests pin, and the caller's guards above (project directory,
+        /// containment, protected branch, bare repository) have already run.
+        /// Anything this cannot establish — `worktree list` or the common dir not
+        /// answering — refuses: the fallback is a `removeItem`.
+        private static func forgottenWorktreeRefusal(
+            worktreePath: String,
+            resolvedWorktree: String,
+            projectPath: String,
+            command: String,
+            gitFailure: Git.Failure
+        ) -> Git.Failure? {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: worktreePath) else { return nil }
+
+            guard let listing = run(args: ["worktree", "list", "--porcelain"], in: projectPath) else {
+                return gitFailure
+            }
+            let registered = listing.split(separator: "\n").contains { line in
+                line.hasPrefix("worktree ") && String(line.dropFirst("worktree ".count)).canonicalPath == resolvedWorktree
+            }
+            if registered {
+                logger.error(
+                    "[Atelier] git refused to remove registered worktree \(resolvedWorktree, privacy: .public); leaving it in place"
+                )
+                return gitFailure
+            }
+
+            let dotGit = URL(fileURLWithPath: worktreePath).appendingPathComponent(".git")
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: dotGit.path, isDirectory: &isDirectory) else { return nil }
+
+            let foreign = Git.Failure.refusing(command, String(
+                format: NSLocalizedString("Refusing to remove %@: it is not a worktree of this repository.", comment: "removeWorktree refusal"),
+                resolvedWorktree
+            ))
+            guard !isDirectory.boolValue,
+                  let contents = try? String(contentsOf: dotGit, encoding: .utf8),
+                  let line = contents.split(separator: "\n").first(where: { $0.hasPrefix("gitdir:") }),
+                  let commonDir = run(args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], in: projectPath)?
+                  .trimmingCharacters(in: .whitespacesAndNewlines), !commonDir.isEmpty
+            else {
+                logger.error("[Atelier] Refusing to remove \(resolvedWorktree, privacy: .public): its .git is not this repository's")
+                return foreign
+            }
+            let gitdir = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+            let gitdirPath = gitdir.hasPrefix("/")
+                ? gitdir
+                : URL(fileURLWithPath: worktreePath).appendingPathComponent(gitdir).path
+            let worktreesRoot = URL(fileURLWithPath: commonDir).appendingPathComponent("worktrees").path.canonicalPath + "/"
+            guard gitdirPath.canonicalPath.hasPrefix(worktreesRoot) else {
+                logger.error("[Atelier] Refusing to remove \(resolvedWorktree, privacy: .public): its .git names \(gitdirPath, privacy: .public)")
+                return foreign
+            }
+            return nil
         }
 
         /// Whether a worktree has uncommitted changes (staged, unstaged, or untracked

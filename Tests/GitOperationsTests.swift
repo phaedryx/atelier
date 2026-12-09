@@ -2153,6 +2153,72 @@ final class GitOperationsTests: XCTestCase {
         )
     }
 
+    /// `git worktree lock` is the user saying "do not remove this", and git
+    /// honours it: one `--force` refuses a locked worktree. The filesystem
+    /// fallback below it used to delete the directory anyway.
+    func testRemoveWorktreeRespectsALock() throws {
+        let container = try makeBareContainer(named: "bare-project")
+        let checkout = container.appendingPathComponent("main")
+        git(["worktree", "add", "-q", "feature", "-b", "feature"], in: checkout)
+        let feature = checkout.appendingPathComponent("feature")
+        git(["worktree", "lock", feature.path], in: checkout)
+
+        let outcome = Git.Operations.removeWorktree(projectPath: checkout.path, worktreePath: feature.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: feature.path), "a locked worktree must survive")
+        XCTAssertNotNil(outcome.gitFailure)
+    }
+
+    /// A directory git does not know that is *another* repository — a clone the
+    /// user made inside the checkout — is not a forgotten worktree of this one.
+    /// Only a `.git` file pointing into this repository's `worktrees/` makes the
+    /// filesystem fallback safe.
+    func testRemoveWorktreeRefusesADirectoryBelongingToAnotherRepository() throws {
+        let container = try makeBareContainer(named: "bare-project")
+        let checkout = container.appendingPathComponent("main")
+        let foreign = checkout.appendingPathComponent("vendor-clone")
+        try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: true)
+        git(["init", "-q", "-b", "vendor"], in: foreign)
+        let file = foreign.appendingPathComponent("keep-me.txt")
+        try "theirs".write(to: file, atomically: true, encoding: .utf8)
+
+        let outcome = Git.Operations.removeWorktree(projectPath: checkout.path, worktreePath: foreign.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "another repository must survive")
+        XCTAssertNotNil(outcome.gitFailure)
+    }
+
+    /// The forgotten worktree the fallback exists for: `.git` still names this
+    /// repository's `worktrees/` entry, which `worktree prune` has dropped.
+    func testRemoveWorktreeDeletesAForgottenWorktreeOfThisRepository() throws {
+        let container = try makeBareContainer(named: "bare-project")
+        let checkout = container.appendingPathComponent("main")
+        git(["worktree", "add", "-q", "feature", "-b", "feature"], in: checkout)
+        let feature = checkout.appendingPathComponent("feature")
+        let commonDir = container.appendingPathComponent(".bare")
+        try FileManager.default.removeItem(at: commonDir.appendingPathComponent("worktrees/feature"))
+
+        let outcome = Git.Operations.removeWorktree(projectPath: checkout.path, worktreePath: feature.path)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: feature.path))
+        XCTAssertNil(outcome.gitFailure)
+    }
+
+    /// Equality was the only containment check: a target that *encloses* the
+    /// project directory is not equal to it, and `removeItem` took the project
+    /// with it.
+    func testRemoveWorktreeRefusesADirectoryThatContainsTheProject() throws {
+        let outer = tempDir.appendingPathComponent("outer")
+        let repoDir = outer.appendingPathComponent("main-repo")
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        git(["init", "-q"], in: repoDir)
+
+        let outcome = Git.Operations.removeWorktree(projectPath: repoDir.path, worktreePath: outer.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: repoDir.path), "the project must survive")
+        XCTAssertNotNil(outcome.gitFailure)
+    }
+
     // MARK: - Helpers
 
     private func standardized(_ path: String) -> String {
