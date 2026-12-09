@@ -167,6 +167,28 @@ final class WorkspaceActionsPathTests: XCTestCase {
         XCTAssertThrowsError(try resolve("/repos/app/feature-2/Sources/App.swift"))
     }
 
+    /// A symlink inside the worktree that points outside it passes a purely
+    /// lexical containment test, so `open_editor` put any file the user can
+    /// read in front of them. Resolved and re-checked against the real files.
+    func testASymlinkPointingOutsideTheWorktreeIsRejected() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("resolve-\(UUID().uuidString)")
+        let worktree = base.appendingPathComponent("feature")
+        let outside = base.appendingPathComponent("secret.txt")
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try "x".write(to: outside, atomically: true, encoding: .utf8)
+        try "y".write(to: worktree.appendingPathComponent("inside.txt"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: worktree.appendingPathComponent("escape"), withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(
+            at: worktree.appendingPathComponent("alias"),
+            withDestinationURL: worktree.appendingPathComponent("inside.txt")
+        )
+
+        XCTAssertThrowsError(try WorkspaceActions.resolvePath("escape", inWorktree: worktree.path))
+        // A link that stays inside is still fine, and keeps the name it was asked by.
+        XCTAssertEqual(try WorkspaceActions.resolvePath("alias", inWorktree: worktree.path), "alias")
+    }
+
     /// The worktree root itself is not a file to open, and admitting it would
     /// mean `pathComponents.count > rootParts.count` had been relaxed.
     func testTheWorktreeRootItselfIsRejected() {
