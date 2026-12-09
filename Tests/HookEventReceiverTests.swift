@@ -272,7 +272,11 @@ final class HookEventReceiverTests: XCTestCase {
 
     /// POSTs one hook envelope over a raw socket — the same shape `atelier-hook`
     /// sends with curl — and returns the events the receiver produced.
-    private func post(_ envelope: [String: Any], timeout: TimeInterval = 10) throws -> [AgentEvent] {
+    private func post(
+        _ envelope: [String: Any],
+        timeout: TimeInterval = 10,
+        headers: [String: String] = [:]
+    ) throws -> [AgentEvent] {
         var received: [AgentEvent] = []
         let delivered = expectation(description: "hook event routed")
         delivered.assertForOverFulfill = false
@@ -281,7 +285,7 @@ final class HookEventReceiverTests: XCTestCase {
             delivered.fulfill()
         }
 
-        let fd = try sendEnvelope(envelope, timeout: timeout)
+        let fd = try sendEnvelope(envelope, timeout: timeout, headers: headers)
         defer { close(fd) }
         wait(for: [delivered], timeout: timeout)
         return received
@@ -808,6 +812,36 @@ final class HookEventReceiverTests: XCTestCase {
             hookEnvelope(["hook_event_name": "Stop"]),
             headers: ["origin": "null"]
         )
+    }
+
+    /// A request presenting a token that is not this launch's comes from
+    /// something that guessed or kept an old one, never from our script.
+    func test_aRequestWithTheWrongToken_isRefused() throws {
+        try postExpectingNothing(
+            hookEnvelope(["hook_event_name": "Stop"]),
+            headers: ["X-Atelier-Hook-Token": "not-the-token"]
+        )
+    }
+
+    func test_aRequestWithThisLaunchsToken_isTaken() throws {
+        let events = try post(hookEnvelope(["hook_event_name": "Stop"]), headers: ["x-atelier-hook-token": receiver.token])
+        XCTAssertEqual(events.map(\.type), [.agentIdle])
+    }
+
+    /// Whether a request without a token is taken is a policy switch:
+    /// `atelier-hook` scripts bundled before the token send none, and the
+    /// settings.json entry can still point at one.
+    func test_aMissingToken_isTakenOnlyWhileTokensAreOptional() {
+        XCTAssertTrue(HookEventReceiver.authorizes(presented: nil, expected: "t", required: false))
+        XCTAssertFalse(HookEventReceiver.authorizes(presented: nil, expected: "t", required: true))
+        XCTAssertTrue(HookEventReceiver.authorizes(presented: "t", expected: "t", required: true))
+        XCTAssertFalse(HookEventReceiver.authorizes(presented: "u", expected: "t", required: false))
+        XCTAssertFalse(HookEventReceiver.authorizes(presented: "", expected: "t", required: false))
+    }
+
+    func test_theToken_isLongAndDiffersPerReceiver() {
+        XCTAssertGreaterThanOrEqual(receiver.token.count, 32)
+        XCTAssertNotEqual(HookEventReceiver.makeToken(), HookEventReceiver.makeToken())
     }
 
     // MARK: - Channel liveness ping

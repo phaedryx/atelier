@@ -193,6 +193,18 @@ prompt. Browsers always attach `Origin` to such a request; nothing that legitima
 does, since `atelier-hook`, `atelier-statusline` and `HookChannelProbe` all post with curl. This
 does nothing about another *local process*, which can omit the header.
 
+**The token answers the local process, and is not yet required.** Each launch makes a 32-byte
+secret (`HookEventReceiver.token`), publishes it in `hook-token` beside the port file (mode
+0600, renamed in, written *before* the port so a script never pairs a new port with an old
+token, removed *after* it), and `atelier-hook` sends it as `X-Atelier-Hook-Token` when the file
+exists. **It is in its own file because every older script reads `hook-port` whole as a
+number** — a second line there would break its URL. A token that is present and wrong is
+refused. A *missing* one is still taken (`requiresToken`, off): `~/.claude/settings.json` can
+point at a script bundled before the token, and with the requirement on, an older script
+talking to a newer app is refused silently and every Claude session on the machine goes dark
+until both builds are current. Turning it on is a one-line change once no older script can be
+registered; until then the token only stops a process that presents a wrong one.
+
 ### System prompts
 
 The Coding Agent receives additional system prompts via `--append-system-prompt` based on

@@ -4,6 +4,7 @@
 import Foundation
 import Network
 import os
+import Security
 
 private let logger = Logger(subsystem: "atelier", category: "hook-receiver")
 
@@ -155,6 +156,46 @@ final class HookEventReceiver: @unchecked Sendable {
     private static let maxListenerFailures = 5
     private static func listenerRetryDelay(afterFailures failures: Int) -> DispatchTimeInterval {
         .seconds(min(30, 1 << max(0, failures - 1)))
+    }
+
+    /// This launch's secret, published beside the port in `hook-token`
+    /// (mode 0600) and sent back by `atelier-hook` as `X-Atelier-Hook-Token`.
+    /// Any local process can reach a loopback port; only one that can read the
+    /// user's cache directory can present this.
+    let token = HookEventReceiver.makeToken()
+
+    /// Whether a request without a token is refused.
+    ///
+    /// **Off, deliberately, for now.** The rendezvous is one global file shared
+    /// by every installed build, and `~/.claude/settings.json` may still point
+    /// at an `atelier-hook` bundled before the token, which sends none. With
+    /// this on, an older script talking to a newer app is refused — silently,
+    /// since hooks fail silent by design — and every Claude session on the
+    /// machine goes dark until both builds are current. A token that is
+    /// present and wrong is refused either way.
+    static let requiresToken = false
+
+    static func makeToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            // No randomness means no secret worth publishing; a fresh UUID's
+            // entropy is the fallback rather than a fixed string.
+            return UUID().uuidString + UUID().uuidString
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Whether a request presenting `presented` may be taken by a listener
+    /// whose token is `expected`. Static, so the rule is testable without the
+    /// published file, which the suite must never write.
+    static func authorizes(presented: String?, expected: String, required: Bool) -> Bool {
+        guard let presented else { return !required }
+        // Constant-time over equal lengths: the comparison must not say how
+        // much of a guess was right.
+        let lhs = Array(presented.utf8)
+        let rhs = Array(expected.utf8)
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     private init() {}
@@ -458,6 +499,17 @@ final class HookEventReceiver: @unchecked Sendable {
         // `atelier-statusline` and `HookChannelProbe` all go through curl.
         if headerValue(named: "origin", in: data[..<headerEnd]) != nil {
             logger.warning("Refusing a hook request that carries an Origin header")
+            sendResponse(on: connection, status: "403 Forbidden", body: "{\"error\":\"forbidden\"}")
+            done()
+            return
+        }
+
+        guard Self.authorizes(
+            presented: headerValue(named: "x-atelier-hook-token", in: data[..<headerEnd]),
+            expected: token,
+            required: Self.requiresToken
+        ) else {
+            logger.warning("Refusing a hook request without this launch's token")
             sendResponse(on: connection, status: "403 Forbidden", body: "{\"error\":\"forbidden\"}")
             done()
             return
@@ -895,6 +947,13 @@ final class HookEventReceiver: @unchecked Sendable {
         return cacheDir.appendingPathComponent("hook-port").path
     }
 
+    /// Beside the port file rather than in it: every `atelier-hook` before the
+    /// token reads the port file whole as a number, and a second line there
+    /// would break its URL.
+    private var tokenFilePath: String {
+        (portFilePath as NSString).deletingLastPathComponent + "/hook-token"
+    }
+
     /// Publishing is skipped under XCTest. There is exactly one port file, and
     /// `Resources/Scripts/atelier-hook` is installed globally in
     /// `~/.claude/settings.json`, so it cannot know which process wrote it: a
@@ -915,6 +974,20 @@ final class HookEventReceiver: @unchecked Sendable {
         let cacheDir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/atelier")
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        // The token first: a script that reads the new port must find the
+        // token that goes with it, never the previous launch's. Written to a
+        // private temporary and renamed in, so it is never readable by others
+        // and never seen half-written.
+        let temporary = tokenFilePath + ".\(ProcessInfo.processInfo.processIdentifier)"
+        if FileManager.default.createFile(
+            atPath: temporary,
+            contents: Data(token.utf8),
+            attributes: [.posixPermissions: 0o600]
+        ) {
+            if rename(temporary, tokenFilePath) != 0 {
+                try? FileManager.default.removeItem(atPath: temporary)
+            }
+        }
         let portString = String(port)
         try? portString.write(toFile: portFilePath, atomically: true, encoding: .utf8)
         logger.info("Wrote port \(port) to \(self.portFilePath)")
@@ -945,6 +1018,9 @@ final class HookEventReceiver: @unchecked Sendable {
             return
         }
         try? FileManager.default.removeItem(atPath: portFilePath)
+        // Its token goes with it. Removed second, so a script never reads a
+        // port whose token has already gone.
+        try? FileManager.default.removeItem(atPath: tokenFilePath)
     }
 
     /// Whether the rendezvous file as read belongs to an instance on `ownPort`.
