@@ -734,6 +734,9 @@
 /* Execution tab - Start button while the previous run's control socket is being reclaimed */
 "Reclaiming…" = "Reclaiming…";
 
+/* Execution tab - warning that a prepare process's failure will not stop execute. %@ is a comma-separated list of process names. */
+"If %@ fails, Start runs execute anyway: process-compose exits 0 when a process fails. Add `availability: { restart: exit_on_failure }` to each prepare process in execution.process-compose.yaml." = "If %@ fails, Start runs execute anyway: process-compose exits 0 when a process fails. Add `availability: { restart: exit_on_failure }` to each prepare process in execution.process-compose.yaml.";
+
 /* Editor - stand-in filename when the editor is not pointing at a file. Reaches
    the user through the save prompt ("Do you want to save changes to ...?") and
    as the Save As panel's default name. */

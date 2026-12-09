@@ -152,6 +152,18 @@ below:
 | `execute` | the long-lived stack, attached to a terminal surface and a process table | yes |
 | `dispose` | once, at archive (`Workstream.Archiver.runDispose`) | no |
 
+**`&&` stops execute only if `up -n prepare` exits non-zero, and by default it does not.**
+process-compose exits 0 whatever its processes did unless each one opts into
+`availability.restart: exit_on_failure` (or `exit_on_end`, which also ends the run on
+success) — measured against v1.124.0: a prepare process that `exit 3`s leaves `up` exiting 0,
+and with `exit_on_failure` it exits 3. Atelier does not rewrite the user's config to add the
+policy. The seeded template's prepare example carries it, and
+`Resolution.prepareWarning` (from `Config.processesThatCannotHaltOnFailure`) names every
+prepare process without it in the Execution tab, under Start. Running prepare headless through
+`PhaseExecutor` instead — which reads real exit codes over `--keep-project` — would close this
+without the user's cooperation, but it moves prepare's output out of the run surface and is a
+design change, not a fix; it was proposed rather than made.
+
 `prepare` is chained only when `namespacePresence` says `.present` — never on `.unknown`.
 process-compose does not exit when told to run an empty namespace, it idles forever, so
 chaining `up -n prepare` for a namespace that turns out not to exist hangs Start with no output.

@@ -167,6 +167,57 @@ extension ProcessCompose {
                 .sorted()
         }
 
+        /// The wire shape for reading each process's exit policy. Separate from
+        /// `NamespaceFile` so a surprising `availability:` shape can only cost
+        /// this question its answer, never `namespacePresence` its own.
+        private struct AvailabilityFile: Decodable {
+            struct Process: Decodable {
+                struct Availability: Decodable {
+                    let restart: String?
+                }
+
+                let namespace: String?
+                let availability: Availability?
+            }
+
+            let processes: [String: Process]?
+        }
+
+        /// The restart policies that make `process-compose up` exit non-zero when
+        /// the process fails. Measured against v1.124.0: `exit_on_failure` passes
+        /// the process's own code through, and `exit_on_end` exits 1.
+        /// `exit_on_end` also ends the whole run when the process *succeeds*,
+        /// which is why the template recommends `exit_on_failure`.
+        static let haltingRestartPolicies: Set<String> = ["exit_on_failure", "exit_on_end"]
+
+        /// The processes in `namespace` whose failure would **not** make
+        /// `process-compose up` exit non-zero, or nil if a file could not be read
+        /// or decoded.
+        ///
+        /// For `prepare`, which `PhaseRunner.startCommand` chains ahead of
+        /// execute with `&&`. `up` exits 0 whatever its processes did unless each
+        /// one opts into a halting restart policy — measured: a prepare process
+        /// that `exit 3`s leaves `up` exiting 0 — so for every process listed
+        /// here, a failure starts the stack anyway. Atelier does not rewrite the
+        /// user's config to add the policy; it says so instead
+        /// (`Resolution.prepareWarning`).
+        func processesThatCannotHaltOnFailure(in namespace: String) -> [String]? {
+            var byName: [String: AvailabilityFile.Process] = [:]
+            for file in loadedFiles {
+                guard let text = try? String(contentsOfFile: file, encoding: .utf8),
+                      let decoded = try? YAMLDecoder().decode(AvailabilityFile.self, from: text)
+                else { return nil }
+                for (name, process) in decoded.processes ?? [:] {
+                    byName[name] = process
+                }
+            }
+            return byName
+                .filter { $0.value.namespace == namespace }
+                .filter { !Self.haltingRestartPolicies.contains($0.value.availability?.restart ?? "") }
+                .keys
+                .sorted()
+        }
+
         /// What this config says about a namespace. Three answers, not two,
         /// because "we could not tell" has to be actionable: a file Yams cannot
         /// decode but process-compose accepts — a top-level `include`, a
@@ -259,10 +310,16 @@ extension ProcessCompose.Config {
     # process-compose puts a command body through envsubst before the shell sees
     # it, so a *shell* variable has to be written $$VAR rather than $VAR.
     #
+    # A prepare process needs `availability: { restart: exit_on_failure }` for
+    # its failure to stop execute from starting: process-compose exits 0 when a
+    # process fails unless the process opts into that policy.
+    #
     #   processes:
     #     migrate:
     #       namespace: prepare
     #       command: bin/rails db:prepare
+    #       availability:
+    #         restart: exit_on_failure
     #     web:
     #       namespace: execute
     #       command: bun run dev --port $WEB_PORT

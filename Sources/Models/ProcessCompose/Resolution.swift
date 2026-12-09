@@ -59,6 +59,11 @@ extension ProcessCompose {
         /// which is what decides whether there is a control socket worth
         /// polling.
         var usesProcessCompose = false
+        /// Names the `prepare` processes whose failure would not stop `execute`
+        /// from starting, and says how to fix it. Nil when there are none, when
+        /// prepare is not chained, or when the config could not be read — a
+        /// warning about a file Atelier failed to parse would be a guess.
+        var prepareWarning: String?
     }
 
     /// Resolves a workstream's `Resolution` and publishes it.
@@ -211,6 +216,26 @@ extension ProcessCompose {
                 []
             }
 
+            // Only for a run that will actually chain prepare — the same
+            // `.present` test `PhaseRunner.startCommand` makes.
+            let prepareWarning: String? = if case let .phaseScoped(config, _) = plan,
+                                             config.namespacePresence(ProcessCompose.Phase.prepare.namespace) == .present,
+                                             let unhalting = config.processesThatCannotHaltOnFailure(
+                                                 in: ProcessCompose.Phase.prepare.namespace
+                                             ),
+                                             !unhalting.isEmpty
+            {
+                String(
+                    format: NSLocalizedString(
+                        "If %@ fails, Start runs execute anyway: process-compose exits 0 when a process fails. Add `availability: { restart: exit_on_failure }` to each prepare process in execution.process-compose.yaml.",
+                        comment: "Execution tab warning. %@ is a comma-separated list of process names."
+                    ),
+                    unhalting.joined(separator: ", ")
+                )
+            } else {
+                nil
+            }
+
             // The project's own checks, from the project directory and nowhere
             // else — never the worktree. See `Verification.Config`.
             let verification = Verification.Config.load(projectDirectory: projectDirectory)
@@ -225,7 +250,8 @@ extension ProcessCompose {
                 declaredExecuteProcesses: declaredExecute,
                 declaredVerifyChecks: verification.checkNames,
                 verifyUnavailableReason: verification.unavailableReason,
-                usesProcessCompose: devCommand?.source == .processCompose
+                usesProcessCompose: devCommand?.source == .processCompose,
+                prepareWarning: prepareWarning
             )
         }
     }

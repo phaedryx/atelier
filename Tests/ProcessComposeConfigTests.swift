@@ -280,6 +280,57 @@ final class ProcessComposeConfigTests: XCTestCase {
         XCTAssertNil(config.declaredProcesses(in: "execute"))
     }
 
+    // MARK: - Prepare processes that cannot stop Start
+
+    /// `process-compose up` exits 0 whatever its processes did (measured,
+    /// v1.124.0: a prepare process that `exit 3`s leaves `up` exiting 0), so
+    /// the `&&` chaining prepare ahead of execute only stops execute for a
+    /// process that opts into `availability.restart: exit_on_failure` — or
+    /// `exit_on_end`, which also propagates a non-zero exit.
+    func testPrepareProcessesWithoutAnExitPolicyAreReported() throws {
+        try writeProcesses("""
+          migrate:
+            namespace: prepare
+            command: bin/rails db:prepare
+          seed:
+            namespace: prepare
+            command: bin/seed
+            availability:
+              restart: exit_on_failure
+          assets:
+            namespace: prepare
+            command: bin/assets
+            availability:
+              restart: exit_on_end
+          cache:
+            namespace: prepare
+            command: bin/cache
+            availability:
+              restart: on_failure
+          web:
+            namespace: execute
+            command: bin/web
+        """, in: project)
+        let config = try XCTUnwrap(locate())
+
+        XCTAssertEqual(config.processesThatCannotHaltOnFailure(in: "prepare"), ["cache", "migrate"])
+    }
+
+    func testProcessesThatCannotHaltOnFailureIsNilWhenTheConfigCannotBeParsed() throws {
+        try write("execution.process-compose.yaml", in: project, contents: "processes: [\n")
+        let config = try XCTUnwrap(locate())
+
+        XCTAssertNil(config.processesThatCannotHaltOnFailure(in: "prepare"))
+    }
+
+    /// The template's prepare example is commented out, but it is what a user
+    /// copies, so it must carry the policy that makes `&&` mean something.
+    func testTheTemplatesPrepareExampleHaltsStartOnFailure() {
+        let template = ProcessCompose.Config.defaultContents
+        XCTAssertTrue(template.contains("namespace: prepare"))
+        XCTAssertTrue(template.contains("restart: exit_on_failure"))
+    }
+
     // MARK: - The template a new project starts with
 
     func testWriteDefaultProducesAConfigThatLocates() throws {

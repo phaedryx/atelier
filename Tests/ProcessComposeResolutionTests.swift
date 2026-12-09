@@ -93,6 +93,47 @@ final class ProcessComposeResolutionTests: XCTestCase {
         XCTAssertTrue(resolution.usesProcessCompose)
     }
 
+    /// A prepare process that can fail without stopping Start is warned about,
+    /// because the failure is otherwise invisible: `up -n prepare` exits 0 and
+    /// `&&` starts execute over it.
+    func test_resolve_warnsAboutAPrepareProcessThatCannotStopStart() throws {
+        try writeProjectConfig("""
+        processes:
+          migrate:
+            namespace: prepare
+            command: echo migrate
+          web:
+            namespace: execute
+            command: echo web
+        """)
+
+        let warning = try XCTUnwrap(resolve().prepareWarning)
+        XCTAssertTrue(warning.contains("migrate"), warning)
+        XCTAssertTrue(warning.contains("exit_on_failure"), warning)
+    }
+
+    func test_resolve_doesNotWarnWhenEveryPrepareProcessHaltsOnFailure() throws {
+        try writeProjectConfig("""
+        processes:
+          migrate:
+            namespace: prepare
+            command: echo migrate
+            availability:
+              restart: exit_on_failure
+          web:
+            namespace: execute
+            command: echo web
+        """)
+
+        XCTAssertNil(resolve().prepareWarning)
+    }
+
+    func test_resolve_doesNotWarnWithNoPrepareNamespace() throws {
+        try writeProjectConfig()
+
+        XCTAssertNil(resolve().prepareWarning)
+    }
+
     /// **Verification's half does not depend on process-compose at all.** Checks
     /// come from `verification.yaml` in the project directory, so a project with
     /// no process-compose config, or no binary to run one with, still offers every

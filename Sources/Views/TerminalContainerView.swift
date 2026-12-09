@@ -838,6 +838,7 @@ struct TerminalContainerView: View {
                     isReclaimingSocket: session.isReclaimingSocket,
                     devCommandFiles: resolved.loadedFiles,
                     startUnavailableReason: resolved.startUnavailableReason,
+                    prepareWarning: resolved.prepareWarning,
                     onSelectionChange: { executeSelectionChanges += 1 },
                     onStart: startRun,
                     onStop: stopRun,
