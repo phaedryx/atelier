@@ -997,3 +997,17 @@ were considered and declined, not overlooked:
 - **No task deletion or editing.** `add_task` creates; nothing removes a completed or failed
   task from the store. A long session accumulating a few dozen coordination tasks — audit
   findings, review items — is the expected scale, not a production job queue needing pruning.
+
+### The endpoint file under test
+
+`IPC.Server(service:endpointURL:)` publishes wherever it is told, and the app always takes the
+default, `IPC.Endpoint.fileURL`. Tests pass their own file because the default under XCTest is
+`atelier-tests/ipc.json`, which every test host on the machine shares — one per worktree
+running the suite — and a stopping server deletes it out from under a sibling suite.
+
+A test that launches `atelier-mcp` sets `ATELIER_TEST_IPC_ENDPOINT`
+(`IPC.Endpoint.testOverrideVariable`) to its server's file. The helper honours it **only under
+XCTest** (`isRunningXCTest`, which it inherits from the test host), so a shipping helper has no
+new way to be pointed at a different listener. Do not drop that gate to "simplify" it: the
+token is not a security boundary against the agent, but an environment variable that silently
+redirects every helper is a surface nothing in the app needs.
