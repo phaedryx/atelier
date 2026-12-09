@@ -91,6 +91,17 @@ extension IPC {
                     case let .failed(error):
                         logger.error("IPC listener failed: \(error.localizedDescription)")
                         newListener.cancel()
+                        // Let the next `start()` build a new one: `setupListener`
+                        // returns early while `listener` is set, so a failed
+                        // listener left in place made a restart a silent no-op.
+                        // The endpoint goes too, so a helper is told Atelier is
+                        // not listening rather than dialling a dead port. Only
+                        // when it is still the current one — a `stop()` and
+                        // `start()` may already have replaced it.
+                        guard let self, listener === newListener else { return }
+                        listener = nil
+                        currentPort = nil
+                        try? FileManager.default.removeItem(at: Endpoint.fileURL)
                     case .cancelled:
                         logger.info("IPC listener cancelled")
                     default:
