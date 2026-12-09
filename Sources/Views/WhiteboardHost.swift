@@ -50,6 +50,8 @@ extension Whiteboard {
         private(set) var webView: WKWebView!
         private let offscreenWindow: NSWindow
         private let bridge: Bridge
+        /// Held strongly: `WKWebView.navigationDelegate` is weak.
+        private let navigation: NavigationGuard
         private let workstreamID: UUID
         /// Whether a capture overlay is already up.
         ///
@@ -106,11 +108,7 @@ extension Whiteboard {
 
             bridge = Bridge(workstreamID: workstreamID)
             config.userContentController.add(bridge, name: Bridge.name)
-
-            if let script = Self.initialSceneScript(for: workstreamID) {
-                config.userContentController.addUserScript(script)
-            }
-            config.userContentController.addUserScript(Self.assetManifestScript(for: workstreamID))
+            navigation = NavigationGuard()
 
             let wv = WKWebView(
                 frame: NSRect(origin: .zero, size: Self.parkedSize),
@@ -120,11 +118,59 @@ extension Whiteboard {
                 wv.isInspectable = true
             #endif
             webView = wv
+            wv.navigationDelegate = navigation
+            navigation.onTerminate = { [weak self] in self?.recoverFromTermination() }
             park()
+            loadPage()
+        }
 
-            if let url = URL(string: "atelier-resource://monaco/whiteboard.html") {
-                wv.load(URLRequest(url: url))
+        /// The one document this webview may show in its main frame.
+        static let pageURL = URL(string: "atelier-resource://monaco/whiteboard.html")!
+
+        /// Loads the page with document-start scripts built from disk **now**.
+        ///
+        /// Init and a crash recovery both come through here, and the second is
+        /// why this is a function. Each script is a snapshot: the scene is
+        /// base64'd into it as it was when it was built. A reload over the
+        /// scripts built at init would mount the board as it was at *launch* —
+        /// and the first save of that stale page would overwrite every write
+        /// since. So the old scripts are removed and rebuilt from
+        /// `board.excalidraw`, which the page saved on every change.
+        private func loadPage() {
+            let scripts = webView.configuration.userContentController
+            scripts.removeAllUserScripts()
+            if let script = Self.initialSceneScript(for: workstreamID) {
+                scripts.addUserScript(script)
             }
+            scripts.addUserScript(Self.assetManifestScript(for: workstreamID))
+            webView.load(URLRequest(url: Self.pageURL))
+        }
+
+        /// Recent WebContent terminations, to stop a reload loop.
+        private var terminations: [Date] = []
+        private static let maxRecoveries = 3
+        private static let recoveryWindow: TimeInterval = 60
+
+        /// The WebContent process died (a crash, or memory pressure killing it).
+        ///
+        /// Without this the page is simply gone: `whiteboardReady` never
+        /// answers, so every write waits out `readyTimeout` and says `.notReady`
+        /// for the rest of the session, while the tab shows nothing. Any edit
+        /// still inside the page's 800ms save debounce died with the process;
+        /// everything older is on disk and comes back.
+        ///
+        /// **Capped**, because a scene that itself kills the renderer would
+        /// otherwise reload forever. Past the cap it stays down, which is the
+        /// state it was in before this existed, and says so in the log.
+        private func recoverFromTermination() {
+            let now = Date()
+            terminations = terminations.filter { now.timeIntervalSince($0) < Self.recoveryWindow } + [now]
+            guard terminations.count <= Self.maxRecoveries else {
+                logger.error("Whiteboard page terminated \(self.terminations.count) times in a minute; not reloading it again")
+                return
+            }
+            logger.error("Whiteboard page terminated; reloading it from the scene on disk")
+            loadPage()
         }
 
         /// Hands the saved scene to the page before it mounts.
@@ -760,12 +806,53 @@ extension Whiteboard {
         /// workstream id, and a save arriving after the board's directory has
         /// been swept would recreate it.
         func teardown() {
+            // A process that dies during teardown must not bring the page back.
+            navigation.onTerminate = nil
             webView.configuration.userContentController
                 .removeScriptMessageHandler(forName: Bridge.name)
             webView.stopLoading()
             webView.removeFromSuperview()
             offscreenWindow.contentView?.subviews.forEach { $0.removeFromSuperview() }
             offscreenWindow.close()
+        }
+    }
+
+    /// Keeps the board's main frame on the board, and notices when the page dies.
+    ///
+    /// **Main frame only, and same scheme is not enough.** Every page of the
+    /// editor bundle is served on `atelier-resource://monaco/`, so a check on
+    /// the scheme would let `location.href = '…/index.html'` swap the board for
+    /// the code editor — a page with no `__whiteboardApply`, whose arrival the
+    /// write path could only read as a page that never finished loading. The
+    /// comparison ignores a fragment and a query; neither changes the document.
+    /// Subframes are left alone: they cannot replace the board, and Excalidraw
+    /// embeds put their content in one.
+    @MainActor
+    final class NavigationGuard: NSObject, WKNavigationDelegate {
+        var onTerminate: (() -> Void)?
+
+        static func allowsMainFrame(_ url: URL?) -> Bool {
+            guard let url else { return false }
+            let page = Host.pageURL
+            return url.scheme == page.scheme && url.host == page.host && url.path == page.path
+        }
+
+        func webView(
+            _: WKWebView,
+            decidePolicyFor action: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            let isMainFrame = action.targetFrame?.isMainFrame ?? true
+            guard !isMainFrame || Self.allowsMainFrame(action.request.url) else {
+                logger.warning("Refused whiteboard navigation to \(action.request.url?.absoluteString ?? "nil", privacy: .public)")
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webViewWebContentProcessDidTerminate(_: WKWebView) {
+            onTerminate?()
         }
     }
 

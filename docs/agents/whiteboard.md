@@ -219,6 +219,20 @@ most of the time, and the case the offscreen design exists for. `ensureSingleton
 `activateSingleton`, and every answer says the tab was opened **without taking the selection** and
 names `request_attention`, the rule `open_tab` states.
 
+**A page whose WebContent process dies is reloaded, and from disk.** With no navigation delegate a
+dead page stayed dead: `whiteboardReady` never answered, so every write waited out the 10s readiness
+timeout and said `.notReady` for the rest of the session, while the tab showed nothing.
+`Host.NavigationGuard` now reloads it on `webViewWebContentProcessDidTerminate`. **A plain
+`reload()` is the trap.** The document-start scripts are snapshots, so the scene is base64'd in as it
+was when they were built. Reloading over the scripts built at init mounts the board as it was at
+launch, and that page's first save overwrites every write since. `loadPage()` rebuilds both scripts
+from disk each time; a mutation that swaps it for `reload()` fails
+`WhiteboardHostRecoveryTests` with exactly that clobber. Only edits still inside the 800ms debounce
+are lost. Recovery is capped at three in a minute, so a scene that kills the renderer cannot reload
+forever. The same guard pins the main frame to `whiteboard.html` by scheme, host *and* path,
+because every page of the bundle shares `atelier-resource://monaco/`, and `location.href` to
+`index.html` used to swap the board for the code editor.
+
 **Building the host and opening the tab are two acts, and the order between them is
 load-bearing.** The host is built before the write, because the offscreen page is what applies it;
 the tab is opened only once `Host.apply` has returned. They were one act, in `whiteboardTarget`,
