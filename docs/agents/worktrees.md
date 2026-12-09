@@ -143,9 +143,20 @@ does, which this did not change.
 The `--no-track` on that `worktree add` is not decoration. `startPoint` is normally a
 remote-tracking ref, and git's default `branch.autoSetupMerge` would give the new branch an
 upstream of `origin/<base>` — a different name from the branch itself, which makes a bare
-`git push` in the workstream's terminal fail under `push.default=simple` and empties the
-`@{upstream}..HEAD` range `hasUnpushedCommits` guards a purge with. `pushCurrentBranch` passes
-`-u`, so the app's own push still sets an upstream when there is something to push.
+`git push` in the workstream's terminal fail under `push.default=simple`. `pushCurrentBranch`
+passes `-u`, so the app's own push still sets an upstream when there is something to push.
+
+The consequence is that **a workstream branch has no upstream until it is pushed**, so nothing
+that guards a purge may ask about `@{upstream}`. `hasUnpushedCommits` asks `rev-list HEAD --not
+--remotes` — commits no remote-tracking ref reaches — which answers the same for a tracked and an
+untracked branch. It used to read `@{upstream}..HEAD` and, on the failure every such branch
+produces, fall back to "is there any commit at all", which the base commit always satisfied: every
+untouched workstream warned "Purge Anyway" and the tab bar offered Push on an empty branch. A
+repository with **no remote at all** still reports every commit unpushed — there is nowhere a
+purged branch could be recovered from — and it is deliberately not compared against the base
+branch, which would make it a third site under the all-or-none rule below.
+`Tests/WorktreeBaseBranchTests.swift` pins this against real `createWorktree` output; a clone,
+which has an upstream, is the one shape `createWorktree` never produces.
 
 **Known limitation, deliberate and unfixed:** **two** comparison sites in `Git.Operations` call
 `defaultBranch(at:)` directly and do *not* consult this setting — `mergeBase` (the Changes tab's

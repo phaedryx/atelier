@@ -1068,10 +1068,11 @@ extension Git {
             // git's default `branch.autoSetupMerge` would then set the new branch's
             // upstream to `origin/<base>` — a different name from the branch itself.
             // That breaks a bare `git push` in the workstream's terminal under the
-            // default `push.default=simple`, and quietly weakens the purge guard:
-            // `hasUnpushedCommits` reads `@{upstream}..HEAD`, which is empty for a
-            // workstream that has not committed yet. `pushCurrentBranch` passes `-u`,
-            // so the app's own push sets the upstream when there is something to push.
+            // default `push.default=simple`. The purge guard does not depend on an
+            // upstream either way — `hasUnpushedCommits` asks what no remote has —
+            // so the branch this makes is untracked until pushed. `pushCurrentBranch`
+            // passes `-u`, so the app's own push sets the upstream when there is
+            // something to push.
             let result = runOnWholeTree(
                 args: ["worktree", "add", "--no-track", "-b", branchName, worktreeDir.path, startPoint],
                 in: projectPath
@@ -1530,25 +1531,37 @@ extension Git {
             }
         }
 
-        /// Whether the current branch holds commits not yet pushed to its
-        /// upstream — or `nil` when the probe could not run.
+        /// Whether the current branch holds commits no remote has — or `nil` when
+        /// the probe could not run.
+        ///
+        /// The question is "reachable from `HEAD` and from no remote-tracking
+        /// ref", one `rev-list`, with no upstream involved. It used to ask
+        /// `@{upstream}..HEAD` and, when that failed for want of an upstream, fall
+        /// back to "is there any commit at all" — and `createWorktree` gives every
+        /// branch it makes **no** upstream (`--no-track`, see
+        /// `docs/agents/worktrees.md`), so a workstream nobody had touched always
+        /// answered `true` from the base commit it was cut from. Purge then said
+        /// "Purge Anyway" every time, and the tab bar offered Push on empty
+        /// branches. Asking about remotes rather than an upstream covers both a
+        /// tracked branch (its upstream is one of those refs) and an untracked one.
+        ///
+        /// A repository with no remote at all has no remote-tracking refs, so
+        /// `--not --remotes` excludes nothing and any commit counts as unpushed.
+        /// That is deliberate: with nowhere to push, nothing a purge deletes can
+        /// be recovered, so this is the configuration where the warning matters
+        /// most. It deliberately does not compare against the base branch instead
+        /// — that would add a third `defaultBranch` comparison site to the
+        /// all-or-none rule in `docs/agents/worktrees.md`.
         ///
         /// Mirrors `hasUncommittedChanges` above: `purgeWarning` gates the same
         /// last-warning-before-`--force` on this, so a probe that could not look
-        /// must not answer "no". A branch with no upstream configured is *not*
-        /// a probe failure — `git log @{upstream}..HEAD` exits non-zero for
-        /// exactly that reason on every branch that has never been pushed — so
-        /// this only reports `nil` when the fallback, `git log --oneline -1`,
-        /// also fails to answer. Git missing or the call timing out fails both
-        /// probes identically, which is what makes that the honest signal; a
-        /// truly empty repository (no commits at all) hits the same branch and
-        /// is reported as unknown rather than "nothing to push", which is the
-        /// same fail-closed trade the rest of this change makes.
+        /// must not answer "no". Git missing, a timeout, a directory that is not a
+        /// repository and an unborn `HEAD` (no commits at all) all make `rev-list`
+        /// exit non-zero, and all report `nil` — the same fail-closed trade the rest
+        /// of the purge guard makes.
         static func hasUnpushedCommits(at path: String) -> Bool? {
-            guard let output = run(args: ["log", "@{upstream}..HEAD", "--oneline"], in: path) else {
-                // No upstream set means everything is unpushed (if there are commits).
-                guard let commits = run(args: ["log", "--oneline", "-1"], in: path) else { return nil }
-                return !commits.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard let output = run(args: ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"], in: path) else {
+                return nil
             }
             return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }

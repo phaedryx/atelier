@@ -852,9 +852,9 @@ final class GitOperationsTests: XCTestCase {
         XCTAssertEqual(Git.Operations.hasBranchCommits(at: worktree.path, projectPath: repoDir.path), true)
     }
 
-    /// A repository with no upstream configured is not a probe failure — every
-    /// branch that has never been pushed looks like this — so it must report a
-    /// definite answer, not "unknown".
+    /// A repository with no remote at all is not a probe failure, so it must
+    /// report a definite answer, not "unknown" — and that answer is "unpushed",
+    /// because there is nowhere its commits could be recovered from.
     func testHasUnpushedCommitsWithNoUpstreamReportsTrueWhenThereAreCommits() throws {
         let repoDir = tempDir.appendingPathComponent("unpushed-no-upstream")
         try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
@@ -884,9 +884,8 @@ final class GitOperationsTests: XCTestCase {
         XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: local.path), true)
     }
 
-    /// Neither `git log @{upstream}..HEAD` nor its no-upstream fallback,
-    /// `git log --oneline -1`, can answer for a directory that is not a
-    /// repository at all — both exit non-zero — so this must not read as
+    /// `rev-list HEAD --not --remotes` cannot answer for a directory that is
+    /// not a repository at all — it exits non-zero — so this must not read as
     /// "nothing unpushed", the same rule `hasUncommittedChanges` follows.
     func testHasUnpushedCommitsSaysItCouldNotTellRatherThanNothingToPush() throws {
         let plainDir = tempDir.appendingPathComponent("not-a-repo-unpushed")
@@ -896,9 +895,8 @@ final class GitOperationsTests: XCTestCase {
     }
 
     /// A repository that exists but has never had a commit made in it is the one
-    /// case where both the `@{upstream}..HEAD` probe and its `git log --oneline
-    /// -1` fallback fail for the same non-zero-exit reason a genuine probe
-    /// failure would. It is indistinguishable from that failure here, so it is
+    /// case where the probe fails for the same non-zero-exit reason a genuine
+    /// probe failure would — `HEAD` does not resolve. It is indistinguishable from that failure here, so it is
     /// reported as unknown rather than as "nothing to push" — this used to
     /// answer `false` with full confidence.
     func testHasUnpushedCommitsOnARepositoryWithNoCommitsAtAllReportsUnknown() throws {

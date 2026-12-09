@@ -251,7 +251,7 @@ extension Workstream {
         ///
         /// Split out so the probe can be handed to a background queue carrying
         /// only a `String`: this runs `git status --porcelain` and
-        /// `git log @{upstream}..HEAD` through `ProcessRunner`, which blocks its
+        /// `git rev-list HEAD --not --remotes` through `ProcessRunner`, which blocks its
         /// thread for the child's whole life, and `Workstream` is not what needs
         /// to cross that boundary. See `PurgeConfirmation.present`.
         static func purgeWarning(forWorktreeAt path: String?) -> String? {

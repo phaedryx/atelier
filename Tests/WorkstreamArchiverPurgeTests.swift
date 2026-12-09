@@ -158,9 +158,10 @@ final class WorkstreamArchiverPurgeTests: XCTestCase {
     /// without a warning, or the warning becomes noise on every purge and the user
     /// learns to click through it.
     ///
-    /// It has to be a *clone*. `hasUnpushedCommits` treats a missing upstream as
-    /// "everything is unpushed", which is correct and would warn on a standalone
-    /// repository for a reason that has nothing to do with what is being tested.
+    /// It has to be a *clone*, or anything with a remote. `hasUnpushedCommits`
+    /// treats a repository with no remote as "everything is unpushed", which is
+    /// correct and would warn on a standalone repository for a reason that has
+    /// nothing to do with what is being tested.
     func testACleanReadableWorktreePurgesWithoutAWarning() throws {
         let repo = try makeCleanClone()
 

@@ -318,8 +318,8 @@ extension Workstream {
         /// Compute the warning off the main actor, then publish it **with** the
         /// target.
         ///
-        /// Both warnings spawn git — `status --porcelain`, `log
-        /// @{upstream}..HEAD` and a fallback `log -1` — through `ProcessRunner`,
+        /// Both warnings spawn git — `status --porcelain` and `rev-list HEAD
+        /// --not --remotes` — through `ProcessRunner`,
         /// which blocks its calling thread for the child's whole life. Run on
         /// the main actor, as this was, a large repository froze the whole UI
         /// before the alert had been drawn: the user pressed Purge and the app
