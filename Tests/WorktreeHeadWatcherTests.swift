@@ -187,6 +187,40 @@ final class WorktreeHeadWatcherTests: XCTestCase {
         watcher.sync(paths: [])
     }
 
+    /// The delete/rename handling must not fire on an ordinary branch rename:
+    /// if git's lockfile swap surfaced as `.rename` on the directory, the watch
+    /// would drop itself after the first rename and miss every later one.
+    func testStillFiresForASecondRenameWithoutAResync() throws {
+        let (worktree, head) = try makeWorktree("delta")
+        let first = expectation(description: "first rename")
+        first.assertForOverFulfill = false
+        let second = expectation(description: "second rename")
+        second.assertForOverFulfill = false
+        let phase = ReportedPaths()
+
+        let watcher = Worktree.HeadWatcher(debounce: .milliseconds(50)) { _ in
+            if phase.first == nil {
+                first.fulfill()
+            } else {
+                second.fulfill()
+            }
+        }
+        watcher.sync(paths: [worktree])
+        XCTAssertEqual(watcher.watchedPathsForTesting, [worktree], "the watch must attach first")
+
+        try renameBranch(head: head, to: "one")
+        wait(for: [first], timeout: 3)
+        // replaceItemAt is several directory operations; let a straggler's
+        // debounce run out so it cannot count as the second rename.
+        Thread.sleep(forTimeInterval: 0.3)
+        phase.append("second")
+        XCTAssertEqual(watcher.watchedPathsForTesting, [worktree], "a rename must not drop the watch")
+
+        try renameBranch(head: head, to: "two")
+        wait(for: [second], timeout: 3)
+        watcher.sync(paths: [])
+    }
+
     /// The inverted expectation alone passed trivially if the watch never
     /// attached, so it is paired with a control: a second worktree that stays
     /// watched through the same writes must fire, proving events were flowing.

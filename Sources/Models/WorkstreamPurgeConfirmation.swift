@@ -406,6 +406,15 @@ extension Workstream {
         /// the user's reading time; it cannot close it, and nothing short of
         /// stopping the agent first could. See `pendingRecheck` for why the
         /// re-check is not cancellable.
+        ///
+        /// That makes `context` and `then` outlive the click by the probe's
+        /// length, which `ArchiveContext`'s doc warns about for a captured
+        /// `Binding`. It holds here because every caller's binding is over
+        /// reference storage — `ContentView`'s `$projectList.items` on a
+        /// `@StateObject`, and the sidebar's `$projects`, a binding to that same
+        /// storage — and the post-purge closures read `projects` and `selection`
+        /// through it, not a copy. A caller passing a binding over a value copy
+        /// would have the purge written into an array nobody reads.
         func perform(archiving context: ArchiveContext?, then: @escaping (Completion) -> Void) {
             guard let target else { return }
             let accepted = warning
