@@ -744,17 +744,22 @@ final class HookEventReceiver: @unchecked Sendable {
             logger.info("Hook PreToolUse: \(toolName, privacy: .public) agent=\(aid, privacy: .public)")
             return [AgentEvent.toolStart(agentId: aid, tool: toolName, activity: activity)]
 
-        case "PostToolUse":
+        // A failed tool fires `PostToolUseFailure` *instead of* `PostToolUse`,
+        // and closes the same bracket — through the same `isMetaTool` filter,
+        // or a failed `Skill` would close a bracket that was never opened.
+        case "PostToolUse", "PostToolUseFailure":
             let toolName = eventInput["tool_name"] as? String ?? "unknown"
             guard !Self.isMetaTool(toolName) else { return [] }
             let aid = agentId(from: eventInput)
-            logger.info("Hook PostToolUse: \(toolName, privacy: .public) agent=\(aid, privacy: .public)")
+            logger.info("Hook \(hookEventName, privacy: .public): \(toolName, privacy: .public) agent=\(aid, privacy: .public)")
             return [AgentEvent.toolDone(agentId: aid)]
 
         // `stop` and `beforeSubmitPrompt` are Cursor CLI's names for the same
         // two moments; its hooks post through the same `atelier-hook`.
-        case "Stop", "stop":
-            logger.info("Hook Stop: main agent goes idle")
+        // `StopFailure` is Claude Code's Stop for a turn an API error ended,
+        // fired instead of `Stop`.
+        case "Stop", "stop", "StopFailure":
+            logger.info("Hook \(hookEventName, privacy: .public): main agent goes idle")
             return [AgentEvent.idle(agentId: "main")]
 
         case "UserPromptSubmit", "beforeSubmitPrompt":
@@ -810,16 +815,28 @@ final class HookEventReceiver: @unchecked Sendable {
             return [AgentEvent.status(agentId: "main", status: "permissionRequired")]
 
         case "Notification":
-            // Claude Code emits Notification for permission prompts and idle
-            // reminders. The message field is the only signal we have; over-
-            // reporting permission is preferable to under-reporting.
+            // Kept now that `PermissionRequest` reports permission prompts
+            // properly, because the two do not cover the same ground: a prompt
+            // Claude Code resolves from its own allowlist, or raises while
+            // Atelier is down, reaches us here and nowhere else. They set the
+            // same state, so arriving by both routes is harmless.
             //
-            // Kept now that `PermissionRequest` reports the same thing properly,
-            // because the two do not cover the same ground: a prompt Claude Code
-            // resolves from its own allowlist, or raises while Atelier is down,
-            // reaches us here and nowhere else. This is the lossy fallback and
-            // `PermissionRequest` is the authoritative path; they set the same
-            // state, so arriving by both routes is harmless.
+            // Classified by `notification_type`. `idle_prompt` matters most:
+            // it is the only report that follows a turn the user interrupted,
+            // since neither `Stop` nor `StopFailure` fires for one. Every other
+            // type (auth, elicitation, quota…) says nothing about the turn.
+            if let type = eventInput["notification_type"] as? String {
+                let status: String? = switch type {
+                case "permission_prompt": "permissionRequired"
+                case "idle_prompt": AgentEvent.idlePromptStatus
+                default: nil
+                }
+                logger.info("Hook Notification: type=\(type, privacy: .public)")
+                return status.map { [AgentEvent.status(agentId: "main", status: $0)] } ?? []
+            }
+            // A Claude Code that predates `notification_type`: the message is
+            // the only signal, and over-reporting permission is preferable to
+            // under-reporting.
             let message = (eventInput["message"] as? String) ?? ""
             let lower = message.lowercased()
             let isPermission = lower.contains("permission") || lower.contains("approval")

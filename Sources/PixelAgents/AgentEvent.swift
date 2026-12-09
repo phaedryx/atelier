@@ -50,6 +50,13 @@ struct AgentEvent: Codable {
         case transcriptPath
     }
 
+    /// `status` of a Claude Code `Notification` whose `notification_type` is
+    /// `idle_prompt`: the agent has sat at its input prompt for a while. The
+    /// only report that follows a turn the user interrupted — neither `Stop`
+    /// nor `StopFailure` fires for one — so the tracker reads it as the turn
+    /// having ended, when the row still says it is running.
+    static let idlePromptStatus = "idlePrompt"
+
     // -- Factory methods --
 
     static func created(

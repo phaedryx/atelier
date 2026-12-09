@@ -31,11 +31,13 @@ for these events:
 |---|---|---|---|
 | `PreToolUse` | Agent is about to use a tool | `agentToolStart` (+ activity) | Run's activity text updates |
 | `PostToolUse` | Tool execution finished | `agentToolDone` | Activity cleared |
+| `PostToolUseFailure` | Tool failed (fired instead of `PostToolUse`) | `agentToolDone` | Activity cleared |
 | `Stop` | Main agent finished its turn | `agentIdle` | Main run ends: activity line and context meter leave the row; blue "finished" ring if unselected |
+| `StopFailure` | An API error ended the turn (fired instead of `Stop`) | `agentIdle` | As `Stop` |
 | `UserPromptSubmit` | User sent a message | `agentWaiting` | Main run starts (working ring on the row) |
 | `SubagentStart` | Subagent spawned | `agentCreated` | New roster card for the subagent |
 | `SubagentStop` | Subagent finished | `agentRemoved` | That roster card removed |
-| `Notification` | Permission prompt / idle nudge | `agentStatus` | Orange permission ring + badge |
+| `Notification` | Classified by `notification_type`: `permission_prompt`, or `idle_prompt` (agent at its prompt) | `agentStatus` | Orange permission ring + badge; `idle_prompt` ends a turn the row still shows running |
 
 Each hook entry uses `type: "command"` pointing to the bundled `atelier-hook` script.
 

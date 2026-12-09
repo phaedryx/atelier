@@ -11,8 +11,8 @@ final class HookInstallerTests: XCTestCase {
     /// Every event `HookInstaller` registers for. Kept here rather than read
     /// from the type so a silent change to that list fails a test.
     private let events = [
-        "PreToolUse", "PostToolUse", "Stop", "SubagentStart",
-        "SubagentStop", "UserPromptSubmit", "Notification",
+        "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure",
+        "SubagentStart", "SubagentStop", "UserPromptSubmit", "Notification",
         "SessionStart", "SessionEnd", "PreCompact", "PostCompact",
         "PermissionRequest",
     ]

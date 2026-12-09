@@ -48,6 +48,21 @@ which is why a slow MCP server read as a wedge. MCP calls are ordinary tool call
 the slowest, and belong inside a bracket. Only `Skill` and `ToolSearch` are filtered, on both
 sides.
 
+**A turn can end three ways, and only two of them say so.** `Stop` ends a turn that finished;
+`StopFailure` fires *instead* for one an API error ended, and `PostToolUseFailure` fires instead
+of `PostToolUse` for a tool that failed — both registered, or the row read Working and then
+Stalled for an agent sitting at its prompt. A turn the **user interrupts** fires neither `Stop`
+nor `StopFailure` (Claude Code's hooks docs say so), and cancelling a running tool fires no
+`PostToolUseFailure` either. The only report that follows is the `Notification` whose
+`notification_type` is `idle_prompt`, once the agent has sat at its prompt a while — so an
+interrupt still reads Working until then, and no registration can close that gap. The tracker
+treats `idle_prompt` (`AgentEvent.idlePromptStatus`) as the turn ending **only while the row or
+surface still shows one running** (`turnIsRunning`): it repeats for as long as the agent idles, so
+ungated it would re-light a row the user had already looked at, and a pending permission prompt
+is the more specific thing to show. `Notification` is classified by `notification_type` when the
+payload has one (`permission_prompt` → permission, every other type → nothing), and falls back to
+matching the message only for a Claude Code too old to send it.
+
 **Cursor CLI's turn events are aliases, not a second mapper.** `baseHookEvents` reads Cursor's
 `stop` as `Stop` and `beforeSubmitPrompt` as `UserPromptSubmit`; both payloads carry the name in
 `hook_event_name`, the same key Claude Code uses. Nothing else Cursor sends is mapped. Three

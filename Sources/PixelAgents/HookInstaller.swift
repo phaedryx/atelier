@@ -62,10 +62,17 @@ enum HookInstaller {
     /// `Notification` message can only be string-matched for. Installing and
     /// uninstalling the entry as the setting is toggled would churn a file
     /// shared with every other Claude session on the machine to buy nothing.
+    ///
+    /// `PostToolUseFailure` and `StopFailure` fire *instead of* `PostToolUse`
+    /// and `Stop` — a tool that failed, a turn an API error ended. Without them
+    /// the tool bracket stayed open and the row read Working, then Stalled, for
+    /// an agent sitting at its prompt.
     private static let hookEvents: [(name: String, kind: Kind)] = [
         ("PreToolUse", .report),
         ("PostToolUse", .report),
+        ("PostToolUseFailure", .report),
         ("Stop", .report),
+        ("StopFailure", .report),
         ("SubagentStart", .report),
         ("SubagentStop", .report),
         ("UserPromptSubmit", .report),

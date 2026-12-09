@@ -720,6 +720,69 @@ final class HookEventReceiverTests: XCTestCase {
         XCTAssertEqual(events.map(\.type), [.agentToolDone])
     }
 
+    // MARK: - Turns that end without Stop
+
+    private func hookEnvelope(_ input: [String: Any]) -> [String: Any] {
+        ["event_input": input, "project_dir": "/tmp/atelier-hook-test", "surface_id": ""]
+    }
+
+    /// A tool that fails fires `PostToolUseFailure` *instead of* `PostToolUse`.
+    /// Unregistered, the bracket `PreToolUse` opened never closed, and the
+    /// sweep exempted a dead tool call for the whole grace period.
+    func test_aFailedTool_closesItsBracket() throws {
+        let events = try post(hookEnvelope([
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Bash",
+            "error": "Command exited with non-zero status code 1",
+        ]))
+        XCTAssertEqual(events.map(\.type), [.agentToolDone])
+    }
+
+    /// The meta tools stay filtered on this side of the bracket too.
+    func test_aFailedMetaTool_reportsNothing() throws {
+        try postExpectingNothing(hookEnvelope(["hook_event_name": "PostToolUseFailure", "tool_name": "Skill"]))
+    }
+
+    /// An API error ends the turn with `StopFailure` and no `Stop`. Without it
+    /// the row read Working, then Stalled, for a session sitting at its prompt.
+    func test_stopFailure_endsTheTurn() throws {
+        let events = try post(hookEnvelope(["hook_event_name": "StopFailure", "error": "rate_limit"]))
+        XCTAssertEqual(events.map(\.type), [.agentIdle])
+        XCTAssertEqual(events.first?.agentId, "main")
+    }
+
+    /// `idle_prompt` is the one signal that follows a turn the user
+    /// interrupted: neither `Stop` nor `StopFailure` fires for one.
+    func test_idlePromptNotification_reportsThatTheAgentIsAtItsPrompt() throws {
+        let events = try post(hookEnvelope([
+            "hook_event_name": "Notification",
+            "notification_type": "idle_prompt",
+            "message": "Claude is waiting for your input",
+        ]))
+        XCTAssertEqual(events.map(\.type), [.agentStatus])
+        XCTAssertEqual(events.first?.status, AgentEvent.idlePromptStatus)
+    }
+
+    /// Classified by `notification_type`, not by grepping the message.
+    func test_permissionPromptNotification_isClassifiedByItsType() throws {
+        let events = try post(hookEnvelope([
+            "hook_event_name": "Notification",
+            "notification_type": "permission_prompt",
+            "message": "Claude needs your go-ahead to use Bash",
+        ]))
+        XCTAssertEqual(events.first?.status, "permissionRequired")
+    }
+
+    /// A typed notification that is neither says nothing about the turn —
+    /// even when its text happens to mention a permission.
+    func test_anUnrelatedNotificationType_reportsNothing() throws {
+        try postExpectingNothing(hookEnvelope([
+            "hook_event_name": "Notification",
+            "notification_type": "auth_success",
+            "message": "Permission granted to your account",
+        ]))
+    }
+
     // MARK: - Channel liveness ping
 
     /// `HookChannelProbe` posts this envelope through the real `atelier-hook`

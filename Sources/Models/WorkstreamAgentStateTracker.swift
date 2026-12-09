@@ -578,6 +578,13 @@ extension Workstream {
                     list.removeAll { $0.id == event.agentId }
                 }
 
+            case .agentStatus where event.status == AgentEvent.idlePromptStatus && turnIsRunning(wsID):
+                // The agent is at its prompt with a turn still showing: the turn
+                // ended without a `Stop` (an interrupt), so end it as `Stop`
+                // would. Gated like `updateMainState`'s branch, so a repeat of
+                // the notification for a finished turn touches nothing.
+                list.removeAll()
+
             case .agentStatus:
                 // Permission prompts don't change the roster; the sweep skips
                 // workstreams whose main agent is awaiting the user. Compaction
@@ -741,6 +748,13 @@ extension Workstream {
                 if event.status == "permissionRequired" {
                     states[wsID] = .needsAttention(.permission)
                 }
+                // `idle_prompt` repeats while an agent sits at its prompt, so it
+                // ends a turn only one the row still shows running: a row the
+                // user has already seen must not light up again, and a pending
+                // permission prompt is the more specific thing to say.
+                if event.status == AgentEvent.idlePromptStatus, turnIsRunning(wsID) {
+                    states[wsID] = currentSelection == wsID ? .idle : .needsAttention(.justFinished)
+                }
                 // Compaction is the agent busy. Worth saying explicitly because a
                 // manual `/compact` starts from an idle row, and leaving it idle
                 // would invite typing into a session that cannot answer yet.
@@ -764,6 +778,15 @@ extension Workstream {
 
             case .agentCreated, .agentRemoved:
                 break
+            }
+        }
+
+        /// Whether the row still shows a turn in progress — what an
+        /// `idle_prompt` notification is allowed to end.
+        private func turnIsRunning(_ wsID: UUID) -> Bool {
+            switch states[wsID] {
+            case .working, .stalled: true
+            default: false
             }
         }
 
@@ -818,6 +841,11 @@ extension Workstream {
                 }
                 if event.status == "compacting" {
                     surfaceStates[surfaceID] = .working
+                }
+                // The interrupted turn's only end-of-turn report; see
+                // `updateMainState`. A permission prompt stays standing.
+                if event.status == AgentEvent.idlePromptStatus, surfaceStates[surfaceID] == .working {
+                    surfaceStates[surfaceID] = .idle
                 }
 
             case .agentSessionStarted:
