@@ -102,7 +102,7 @@ extension Verification {
         /// with `.noSurface`: the whole feature, dead, from one keyword. There is no
         /// cycle to fear — the host does not reference the runner.
         private var surfaces: (any SurfaceHosting)?
-        private let fingerprint: @Sendable (_ worktreePath: String, _ projectDirectory: String) -> String
+        private nonisolated let fingerprint: @Sendable (_ worktreePath: String, _ projectDirectory: String) -> String
         private let pollInterval: Duration
         /// Injected only by tests: a real grace is five seconds, and
         /// `VerificationRunnerTests`' two stop tests are timing tests that must
@@ -285,6 +285,56 @@ extension Verification {
         /// each naming exactly one check — throwing exactly as they did, and it is
         /// the same rule the seam states: refuse rather than mint a run that cannot
         /// report.
+        /// What a press hands `start`, computed before it: the staleness stamp
+        /// and the environment every check of the press runs with.
+        struct StartInputs: Sendable {
+            let stamp: String
+            let environment: [String: String]
+        }
+
+        /// Compute a press's `StartInputs` **off the main actor**, for a caller
+        /// to hand to `start`.
+        ///
+        /// The stamp is `Git.Operations.diffFingerprint` — `rev-parse`, `diff`,
+        /// `ls-files` and `hash-object`, each at the 60s `local` tier — and the
+        /// environment resolves `ports.yaml` and probes ports. Both ran inside
+        /// `start`, on the main actor, from a button handler. They run on a
+        /// global-queue thread rather than in a detached `Task`, because
+        /// `ProcessRunner.capture` blocks its thread for the child's whole life
+        /// and the cooperative pool is too narrow to lend one
+        /// (`docs/agents/processes.md`).
+        ///
+        /// `start` itself stays synchronous: `IPC.VerificationRunnerBridge`
+        /// needs no `await` between `start` returning and its `onFinish` being
+        /// registered. Await this first, then call `start` in one stretch.
+        nonisolated func startInputs(
+            workstreamID: UUID,
+            projectName: String,
+            workstreamName: String,
+            worktreePath: String,
+            projectDirectory: String,
+            defaultBranch: String,
+            slot: Int?
+        ) async -> StartInputs {
+            let fingerprint = fingerprint
+            return await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: StartInputs(
+                        stamp: fingerprint(worktreePath, projectDirectory),
+                        environment: ProcessCompose.PhaseEnvironment.variables(
+                            workstreamID: workstreamID,
+                            projectName: projectName,
+                            workstreamName: workstreamName,
+                            projectDirectory: projectDirectory,
+                            worktreePath: worktreePath,
+                            defaultBranch: defaultBranch,
+                            slot: slot
+                        )
+                    ))
+                }
+            }
+        }
+
         @discardableResult
         func start(
             workstreamID: UUID,
@@ -294,6 +344,7 @@ extension Verification {
             projectDirectory: String,
             defaultBranch: String,
             slot: Int?,
+            inputs: StartInputs? = nil,
             checks requested: [String]?
         ) throws -> Run {
             let config = try loadConfig(projectDirectory: projectDirectory)
@@ -329,8 +380,8 @@ extension Verification {
 
             // Computed once for the whole press rather than per check: it is four
             // git spawns and every check in one press sees the same worktree.
-            let stamp = fingerprint(worktreePath, projectDirectory)
-            let environment = ProcessCompose.PhaseEnvironment.variables(
+            let stamp = inputs?.stamp ?? fingerprint(worktreePath, projectDirectory)
+            let environment = inputs?.environment ?? ProcessCompose.PhaseEnvironment.variables(
                 workstreamID: workstreamID,
                 projectName: projectName,
                 workstreamName: workstreamName,
