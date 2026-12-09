@@ -183,9 +183,12 @@ to a CLI shim on `PATH` (`code`, `zed`): a GUI app's environment never read the
   concurrent test host on the machine — one per worktree running the suite —
   shares it. A test must never sweep or delete anything there wholesale: it
   passes its own temp directory (`stopAllServers(binary:in:)`,
-  `LaunchLogger.log(_:in:defaults:)`) or touches only paths it created.
-  `PhaseExecutorTests`' orphan sweep is the one deliberate exception, and it is
-  age-filtered for exactly this reason. The test host is also the debug app, so
+  `LaunchLogger.log(_:in:defaults:)`, `IPC.Server(service:endpointURL:)`) or
+  touches only paths it created. `PhaseExecutorTests`' orphan sweep is one
+  deliberate exception, and it is age-filtered for exactly this reason. The
+  other is `IPCServerTests`' helper tests (`useSharedEndpoint()`): `atelier-mcp`
+  finds the app only through the shared `ipc.json`, so they still publish there
+  and can still collide with a concurrent suite. The test host is also the debug app, so
   `UserDefaults.standard` under test is the developer's own debug settings:
   inject a `UserDefaults(suiteName:)`, or snapshot and restore with
   `preserveStandardDefaults` where there is no seam.

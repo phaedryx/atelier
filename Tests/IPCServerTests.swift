@@ -46,11 +46,19 @@ final class IPCServerTests: XCTestCase {
     private var server: IPC.Server!
     private var service: IPC.Service!
 
+    private var endpointDirectory: URL!
+
+    /// Each test's server publishes to its own file. `IPC.Endpoint.fileURL` is
+    /// shared by every test host on the machine, and a stopping server deletes
+    /// it — so a test here used to pull the endpoint out from under a sibling
+    /// worktree's suite, and theirs out from under this one.
     override func setUp() {
         super.setUp()
-        try? FileManager.default.removeItem(at: IPC.Endpoint.fileURL)
+        endpointDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ipc-server-tests-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: endpointDirectory, withIntermediateDirectories: true)
         service = IPC.Service()
-        server = IPC.Server(service: service)
+        server = IPC.Server(service: service, endpointURL: endpointDirectory.appendingPathComponent("ipc.json"))
         server.start()
     }
 
@@ -58,7 +66,22 @@ final class IPCServerTests: XCTestCase {
         server.stop()
         server = nil
         service = nil
+        try? FileManager.default.removeItem(at: endpointDirectory)
         super.tearDown()
+    }
+
+    /// For a test that launches `atelier-mcp`: the helper finds the app only
+    /// through the shared `IPC.Endpoint.fileURL`, so the private server is
+    /// swapped for one publishing there. The service is replaced too — the old
+    /// server's `stop()` releases every peer of its service asynchronously, which
+    /// would race the registrations this test is about to make. These tests can
+    /// still collide with a concurrent suite; nothing short of a helper-side
+    /// override of the path fixes that.
+    private func useSharedEndpoint() {
+        server.stop()
+        service = IPC.Service()
+        server = IPC.Server(service: service)
+        server.start()
     }
 
     // MARK: - Helpers
@@ -70,7 +93,7 @@ final class IPCServerTests: XCTestCase {
         // previous test's server can still be tearing down and removing it.
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let endpoint = IPC.Endpoint.read(), endpoint.port == server.boundPort {
+            if let endpoint = IPC.Endpoint.read(from: server.endpointURL), endpoint.port == server.boundPort {
                 return endpoint
             }
             usleep(20_000)
@@ -130,8 +153,24 @@ final class IPCServerTests: XCTestCase {
         XCTAssertGreaterThan(endpoint.port, 0)
         XCTAssertEqual(endpoint.token.count, 64)
 
-        let attributes = try FileManager.default.attributesOfItem(atPath: IPC.Endpoint.fileURL.path)
+        let attributes = try FileManager.default.attributesOfItem(atPath: server.endpointURL.path)
         XCTAssertEqual(attributes[.posixPermissions] as? NSNumber, 0o600)
+    }
+
+    /// Read-only on the shared file: writing a sentinel there would itself break
+    /// a concurrent suite. A token is 256 random bits, so a match means this
+    /// server wrote it.
+    func test_endpointFile_goesOnlyWhereTheServerWasTold() throws {
+        let endpoint = try waitForEndpoint()
+        XCTAssertNotEqual(server.endpointURL, IPC.Endpoint.fileURL)
+        XCTAssertNotEqual(IPC.Endpoint.read()?.token, endpoint.token, "the server also published to the shared ipc.json")
+
+        server.stop()
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, IPC.Endpoint.read(from: server.endpointURL) != nil {
+            usleep(20_000)
+        }
+        XCTAssertNil(IPC.Endpoint.read(from: server.endpointURL), "stopping must remove the file the server published")
     }
 
     func test_listPeers_roundTripsOverTheSocket() async throws {
@@ -218,6 +257,7 @@ final class IPCServerTests: XCTestCase {
     /// remembered to announce itself.
     func test_helper_registersItselfWithoutAnyToolCall() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         _ = try waitForEndpoint()
 
         func environment(workstream: String) -> [String: String] {
@@ -242,6 +282,7 @@ final class IPCServerTests: XCTestCase {
     @MainActor
     func test_listPeers_overTheSocket_seesAGroupChangedAfterTheAgentStarted() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         _ = try waitForEndpoint()
 
         func environment(workstream: String, id: UUID = UUID()) -> [String: String] {
@@ -491,6 +532,7 @@ final class IPCServerTests: XCTestCase {
     /// the whole feature exercised through the real binaries.
     func test_twoHelpers_exchangeAMessage() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         _ = try waitForEndpoint()
 
         func environment(workstream: String) -> [String: String] {
@@ -546,6 +588,7 @@ final class IPCServerTests: XCTestCase {
     /// `tools/call` frame produces those types.
     func test_helper_sendsRealJSONTypesThroughAsTheValuesTheyMean() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         _ = try waitForEndpoint()
 
         var environment = ProcessInfo.processInfo.environment
@@ -596,6 +639,7 @@ final class IPCServerTests: XCTestCase {
     /// than failing every call until the agent is restarted.
     func test_helper_reconnectsAndReregistersAfterARestart() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         let first = try waitForEndpoint()
 
         func environment(workstream: String) -> [String: String] {
@@ -648,6 +692,7 @@ final class IPCServerTests: XCTestCase {
     /// `create_workstream`'s real deadline is minutes by design.
     func test_helper_doesNotReplayACreateWorkstreamAfterLosingTheConnection() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         let stub = try takeOverTheEndpoint(hangingUpOn: .createWorkstream)
         defer { stub.stop() }
 
@@ -669,6 +714,7 @@ final class IPCServerTests: XCTestCase {
     /// that replay was added for. A read is still re-sent, and still answers.
     func test_helper_stillReplaysAReadAfterLosingTheConnection() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         let stub = try takeOverTheEndpoint(hangingUpOn: .listPeers)
         defer { stub.stop() }
 
@@ -700,6 +746,7 @@ final class IPCServerTests: XCTestCase {
     /// before the deadline is spent.
     func test_roundTrip_isBoundedByTheToolDeadline_evenWhenRepliesTrickleIn() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         let stub = try takeOverTheEndpoint(trickling: .listPeers, fragmentGap: 6, fragmentCount: 4)
         defer { stub.stop() }
 
@@ -734,6 +781,7 @@ final class IPCServerTests: XCTestCase {
     /// `tools/list` must still come back at once.
     func test_helper_answersDiscoveryWithoutWaitingForRegistration() throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
         let stub = try takeOverTheEndpoint(trickling: .registerPeer, fragmentGap: 6, fragmentCount: 4)
         defer { stub.stop() }
 
@@ -819,6 +867,7 @@ final class IPCServerTests: XCTestCase {
     /// test's server wrote to.
     func test_helperBinary_answersToolsCallOverStdio() async throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        useSharedEndpoint()
 
         let context = IPC.Service.PeerContext(
             workstreamID: UUID().uuidString,

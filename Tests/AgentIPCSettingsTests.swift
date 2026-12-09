@@ -16,7 +16,6 @@ final class AgentIPCSettingsTests: XCTestCase {
             saved[key] = UserDefaults.standard.object(forKey: key)
         }
         clearSettings()
-        try? FileManager.default.removeItem(at: IPC.Endpoint.fileURL)
     }
 
     override func tearDown() {
@@ -49,22 +48,30 @@ final class AgentIPCSettingsTests: XCTestCase {
     }
 
     func test_apply_startsAndStopsTheListener() throws {
-        let server = IPC.Server(service: IPC.Service())
-        defer { server.stop() }
+        // Its own endpoint file: the shared one belongs to every test host on
+        // the machine, and this test's stop would delete a sibling suite's.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent-ipc-settings-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let server = IPC.Server(service: IPC.Service(), endpointURL: directory.appendingPathComponent("ipc.json"))
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(at: directory)
+        }
 
         UserDefaults.standard.set(true, forKey: IPC.AgentSettings.enabledKey)
         IPC.AgentSettings.apply(server: server)
-        XCTAssertNotNil(try waitForEndpoint(), "enabling must bring the listener up")
+        XCTAssertNotNil(try waitForEndpoint(at: server.endpointURL), "enabling must bring the listener up")
 
         UserDefaults.standard.set(false, forKey: IPC.AgentSettings.enabledKey)
         IPC.AgentSettings.apply(server: server)
-        XCTAssertTrue(try waitForNoEndpoint(), "disabling must remove ipc.json, so a helper reports IPC is off")
+        XCTAssertTrue(try waitForNoEndpoint(at: server.endpointURL), "disabling must remove ipc.json, so a helper reports IPC is off")
     }
 
-    private func waitForEndpoint(timeout: TimeInterval = 5) throws -> IPC.Endpoint? {
+    private func waitForEndpoint(at url: URL, timeout: TimeInterval = 5) throws -> IPC.Endpoint? {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let endpoint = IPC.Endpoint.read() {
+            if let endpoint = IPC.Endpoint.read(from: url) {
                 return endpoint
             }
             usleep(20_000)
@@ -72,10 +79,10 @@ final class AgentIPCSettingsTests: XCTestCase {
         return nil
     }
 
-    private func waitForNoEndpoint(timeout: TimeInterval = 5) throws -> Bool {
+    private func waitForNoEndpoint(at url: URL, timeout: TimeInterval = 5) throws -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if IPC.Endpoint.read() == nil {
+            if IPC.Endpoint.read(from: url) == nil {
                 return true
             }
             usleep(20_000)

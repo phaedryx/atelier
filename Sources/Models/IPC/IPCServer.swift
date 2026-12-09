@@ -43,8 +43,15 @@ extension IPC {
 
         private var currentPort: UInt16?
 
-        init(service: Service = .shared) {
+        /// Where this listener publishes its port and token. Always
+        /// `Endpoint.fileURL` in the app; a test passes its own file, because the
+        /// default is shared by every test host on the machine and a server that
+        /// stops deletes it — out from under a sibling worktree's running suite.
+        let endpointURL: URL
+
+        init(service: Service = .shared, endpointURL: URL = Endpoint.fileURL) {
             self.service = service
+            self.endpointURL = endpointURL
         }
 
         // MARK: - Lifecycle
@@ -70,7 +77,7 @@ extension IPC {
 
                 let service = service
                 Task { await service.releaseAll() }
-                try? FileManager.default.removeItem(at: Endpoint.fileURL)
+                try? FileManager.default.removeItem(at: endpointURL)
             }
         }
 
@@ -118,7 +125,7 @@ extension IPC {
         private func writeEndpointFile(port: UInt16) {
             let endpoint = Endpoint(port: port, token: token)
             do {
-                try FilePersistence.writeAtomically(JSONEncoder().encode(endpoint), to: Endpoint.fileURL)
+                try FilePersistence.writeAtomically(JSONEncoder().encode(endpoint), to: endpointURL)
                 logger.info("IPC listening on port \(port)")
             } catch {
                 logger.error("Failed to write ipc.json: \(error.localizedDescription)")
