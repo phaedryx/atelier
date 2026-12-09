@@ -258,5 +258,12 @@ schemes:
       config: Debug
     test:
       config: Debug
+      # Every git the suite runs — fixture helpers and the production code
+      # under test alike — inherits these, so a developer's ~/.gitconfig
+      # (init.defaultBranch, commit.gpgSign, hooks) cannot make the suite pass
+      # or fail by machine. Pinned by TestGitIsolationTests.
+      environmentVariables:
+        GIT_CONFIG_GLOBAL: /dev/null
+        GIT_CONFIG_NOSYSTEM: "1"
       targets:
         - AtelierTests

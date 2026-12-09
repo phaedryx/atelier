@@ -113,15 +113,12 @@ final class BaseBranchSettingTests: XCTestCase {
     }
 
     @discardableResult
-    private func git(_ args: [String], in dir: URL) throws -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = args
-        process.currentDirectoryURL = dir
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+    private func git(
+        _ args: [String],
+        in dir: URL,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> Bool {
+        TestGit.run(args, in: dir, file: file, line: line)?.succeeded ?? false
     }
 }
