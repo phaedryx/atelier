@@ -5,46 +5,37 @@
 import XCTest
 
 final class AgentIPCSettingsTests: XCTestCase {
-    /// These keys live in the app's own defaults domain, and the test host *is*
-    /// the app — so a test that simply cleared them would silently turn the
-    /// feature off for whoever ran the suite. Save and put back.
-    private var saved: [String: Any?] = [:]
+    /// A suite of its own, not `UserDefaults.standard`: the test host *is* the
+    /// debug app, so the standard domain is the developer's own settings, and
+    /// every concurrent test host on the machine shares it. Saving and restoring
+    /// there raced a sibling suite doing the same.
+    private var suiteName: String!
+    private var defaults: UserDefaults!
 
     override func setUp() {
         super.setUp()
-        for key in [IPC.AgentSettings.enabledKey, IPC.AgentSettings.nudgeKey] {
-            saved[key] = UserDefaults.standard.object(forKey: key)
-        }
-        clearSettings()
+        suiteName = "AgentIPCSettingsTests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
     }
 
     override func tearDown() {
-        clearSettings()
-        for (key, value) in saved {
-            if let value {
-                UserDefaults.standard.set(value, forKey: key)
-            }
-        }
-        saved.removeAll()
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        suiteName = nil
         super.tearDown()
     }
 
-    private func clearSettings() {
-        UserDefaults.standard.removeObject(forKey: IPC.AgentSettings.enabledKey)
-        UserDefaults.standard.removeObject(forKey: IPC.AgentSettings.nudgeKey)
-    }
-
     func test_bothSwitches_defaultOff() {
-        XCTAssertFalse(IPC.AgentSettings.isEnabled)
-        XCTAssertFalse(IPC.AgentSettings.nudgeEnabled)
+        XCTAssertFalse(IPC.AgentSettings.isEnabled(in: defaults))
+        XCTAssertFalse(IPC.AgentSettings.nudgeEnabled(in: defaults))
     }
 
     func test_nudge_requiresMessaging() {
-        UserDefaults.standard.set(true, forKey: IPC.AgentSettings.nudgeKey)
-        XCTAssertFalse(IPC.AgentSettings.nudgeEnabled, "the nudge must stay off while messaging is off")
+        defaults.set(true, forKey: IPC.AgentSettings.nudgeKey)
+        XCTAssertFalse(IPC.AgentSettings.nudgeEnabled(in: defaults), "the nudge must stay off while messaging is off")
 
-        UserDefaults.standard.set(true, forKey: IPC.AgentSettings.enabledKey)
-        XCTAssertTrue(IPC.AgentSettings.nudgeEnabled)
+        defaults.set(true, forKey: IPC.AgentSettings.enabledKey)
+        XCTAssertTrue(IPC.AgentSettings.nudgeEnabled(in: defaults))
     }
 
     func test_apply_startsAndStopsTheListener() throws {
@@ -59,12 +50,12 @@ final class AgentIPCSettingsTests: XCTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
 
-        UserDefaults.standard.set(true, forKey: IPC.AgentSettings.enabledKey)
-        IPC.AgentSettings.apply(server: server)
+        defaults.set(true, forKey: IPC.AgentSettings.enabledKey)
+        IPC.AgentSettings.apply(server: server, defaults: defaults)
         XCTAssertNotNil(try waitForEndpoint(at: server.endpointURL), "enabling must bring the listener up")
 
-        UserDefaults.standard.set(false, forKey: IPC.AgentSettings.enabledKey)
-        IPC.AgentSettings.apply(server: server)
+        defaults.set(false, forKey: IPC.AgentSettings.enabledKey)
+        IPC.AgentSettings.apply(server: server, defaults: defaults)
         XCTAssertTrue(try waitForNoEndpoint(at: server.endpointURL), "disabling must remove ipc.json, so a helper reports IPC is off")
     }
 

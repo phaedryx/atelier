@@ -18,21 +18,32 @@ extension IPC {
         /// Whether agents may see and message each other at all. Off unless the
         /// user turns it on.
         static var isEnabled: Bool {
-            UserDefaults.standard.bool(forKey: enabledKey)
+            isEnabled(in: .standard)
         }
 
         /// Whether Atelier may type an arrival notice into an idle agent's
         /// terminal. Messaging on its own is inert; this is the capability with
         /// teeth, so it is separately switchable and useless without the first.
         static var nudgeEnabled: Bool {
-            isEnabled && UserDefaults.standard.bool(forKey: nudgeKey)
+            nudgeEnabled(in: .standard)
+        }
+
+        /// The `in:` forms exist for tests. The test host is the debug app, so
+        /// `.standard` there is the developer's own settings, shared by every
+        /// concurrent test host; a test passes a `UserDefaults(suiteName:)`.
+        static func isEnabled(in defaults: UserDefaults) -> Bool {
+            defaults.bool(forKey: enabledKey)
+        }
+
+        static func nudgeEnabled(in defaults: UserDefaults) -> Bool {
+            isEnabled(in: defaults) && defaults.bool(forKey: nudgeKey)
         }
 
         /// Brings the listener in line with the setting. Stopping removes
         /// `ipc.json`, so a helper launched afterwards reports that IPC is off
         /// rather than dialling a stale port.
-        static func apply(server: Server = .shared) {
-            if isEnabled {
+        static func apply(server: Server = .shared, defaults: UserDefaults = .standard) {
+            if isEnabled(in: defaults) {
                 server.start()
             } else {
                 server.stop()
