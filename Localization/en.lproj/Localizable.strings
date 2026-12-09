@@ -99,7 +99,7 @@
 "Find File" = "Find File";
 "Copy File Path" = "Copy File Path";
 "File path copied" = "File path copied";
-"Find File (\u2318P)" = "Find File (\u2318P)";
+"Find File (⌘P)" = "Find File (⌘P)";
 "Search files by name" = "Search files by name";
 "No files found" = "No files found";
 "Scanning files…" = "Scanning files…";
@@ -304,7 +304,6 @@
 
 /* ProjectOverviewView */
 "Repository" = "Repository";
-"GitHub" = "GitHub";
 "Branch" = "Branch";
 "Commits" = "Commits";
 "Remote" = "Remote";
@@ -518,7 +517,6 @@
 "Git" = "Git";
 "New Workstream (Full Permissions)" = "New Workstream (Full Permissions)";
 "New Workstream (With Prompts)" = "New Workstream (With Prompts)";
-"Purge Workstream" = "Purge Workstream";
 "Open Pull Request" = "Open Pull Request";
 "Copy Branch Name" = "Copy Branch Name";
 "Copy Worktree Path" = "Copy Worktree Path";
@@ -638,16 +636,13 @@
 "The file must be a mapping of check names to their commands." = "The file must be a mapping of check names to their commands.";
 "Every check needs a name." = "Every check needs a name.";
 "“%@” must be a mapping with a command:." = "“%@” must be a mapping with a command:.";
-"“%@” needs a command: to run." = "“%@” needs a command: to run.";
 "“%@” has a shell: that is not a shell name." = "“%@” has a shell: that is not a shell name.";
 "Add a verification.yaml to this project's directory to declare checks." = "Add a verification.yaml to this project's directory to declare checks.";
 "This project's verification.yaml could not be read: %@" = "This project's verification.yaml could not be read: %@";
 "This project's verification.yaml declares no checks." = "This project's verification.yaml declares no checks.";
 
 /* Verification tab */
-"Run" = "Run";
 "Re-run" = "Re-run";
-"Stop" = "Stop";
 "stale" = "stale";
 "Show output" = "Show output";
 "Hide output" = "Hide output";
@@ -695,7 +690,6 @@
 
 /* Pull request check rollup */
 "No checks" = "No checks";
-"Running" = "Running";
 "Passing" = "Passing";
 "Failing" = "Failing";
 
@@ -752,7 +746,6 @@
 /* Terminal container - a surface whose process could not be started */
 "Terminal failed to start" = "Terminal failed to start";
 /* Terminal container - stand-in for a file name in the unsaved-changes alert */
-"file" = "file";
 /* Terminal - desktop notification body when a terminal rings the bell */
 "Terminal bell" = "Terminal bell";
 
@@ -772,6 +765,28 @@
 
 /* Sidebar accessibility labels — VoiceOver only, no visible text */
 "Add project" = "Add project";
+/* Keys LocalizationKeysTests found in Sources with no entry here. */
+"Open Directory" = "Open Directory";
+"New Terminal Tab" = "New Terminal Tab";
+"identifies the terminal surface to Atelier and cannot hold a port; choose another" = "identifies the terminal surface to Atelier and cannot hold a port; choose another";
+"Back" = "Back";
+"Forward" = "Forward";
+"Home" = "Home";
+"Bin" = "Bin";
+"No port detection" = "No port detection";
+"atelier-run helper not found. Run scripts will work but port detection is unavailable." = "atelier-run helper not found. Run scripts will work but port detection is unavailable.";
+"Command" = "Command";
+"More info" = "More info";
+"Uncommitted Changes" = "Uncommitted Changes";
+"Discard All Changes" = "Discard All Changes";
+"This will permanently discard all uncommitted changes, including staged files and untracked files." = "This will permanently discard all uncommitted changes, including staged files and untracked files.";
+"No changes found." = "No changes found.";
+"staged" = "staged";
+"System Default" = "System Default";
+"Log the agent and run commands, and their output, to files for debugging. " = "Log the agent and run commands, and their output, to files for debugging. ";
+"Approve Atelier in System Settings ▸ General ▸ Login Items to finish enabling this." = "Approve Atelier in System Settings ▸ General ▸ Login Items to finish enabling this.";
+"Review" = "Review";
+
 /* "%lld workstreams" is deliberately NOT here. It is a plural — a plain entry
    reads "1 workstreams" aloud for a single-workstream project — so it lives in
    Localizable.stringsdict, which takes precedence over this file for a key

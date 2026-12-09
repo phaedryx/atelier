@@ -51,7 +51,7 @@ struct WorkstreamAgentRosterView: View {
         var text = Text("\(runs.count)")
         for run in runs {
             let cap = run.name.capitalizedFirst
-            text = text + Text(", ") + Text(cap)
+            text = text + Text(verbatim: ", ") + Text(cap)
         }
         return text
     }
@@ -118,7 +118,7 @@ private struct RosterCard: View {
     }
 
     private var metaSeparator: some View {
-        Text("·")
+        Text(verbatim: "·")
             .foregroundStyle(.quaternary)
             .padding(.horizontal, 3)
     }

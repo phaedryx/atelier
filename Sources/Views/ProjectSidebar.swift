@@ -1622,7 +1622,7 @@ private struct WorkstreamRow: View {
     }
 
     private var metaSeparator: some View {
-        Text("·")
+        Text(verbatim: "·")
             .foregroundStyle(.quaternary)
             .padding(.horizontal, 3)
     }
