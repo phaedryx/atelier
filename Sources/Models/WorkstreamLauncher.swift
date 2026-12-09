@@ -106,7 +106,11 @@ extension Workstream {
                 case let .nameInUse(name):
                     "A workstream named \(name) already exists in this project. Choose another name, or omit the name to have one generated."
                 case let .worktreeCreationFailed(name):
-                    "git worktree add failed for \(name). The branch may already be checked out in another worktree."
+                    // Both causes, because the second is the one a fresh project hits:
+                    // `BaseBranchSetting` defaults to `main`, and in a `master`-only
+                    // repository there is nothing to cut from — which this used to
+                    // blame on a checkout that did not exist.
+                    "git worktree add failed for \(name). The base branch chosen in Atelier's Settings → General may not exist in this repository, or the branch may already be checked out in another worktree."
                 }
             }
         }
