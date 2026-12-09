@@ -313,6 +313,66 @@ final class HookInstallerTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: settingsPath, encoding: .utf8), garbage)
     }
 
+    // MARK: - Writing the file
+
+    /// Install runs on every launch. A file that already says what we would
+    /// write must not be rewritten — not reformatted, not re-sorted, not
+    /// re-stamped — or every launch is a diff in a dotfiles repo.
+    func testAnInstalledFileIsNotRewritten() throws {
+        let path = "/Apps/Atelier.app/atelier-hook"
+        HookInstaller.install(hookScriptPath: path, at: settingsPath)
+        // The same content in a shape our writer would never produce.
+        let compact = try JSONSerialization.data(withJSONObject: read())
+        try compact.write(to: URL(fileURLWithPath: settingsPath))
+
+        HookInstaller.install(hookScriptPath: path, at: settingsPath)
+
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: settingsPath)), compact)
+    }
+
+    /// A dotfiles-managed settings.json is a symlink. An atomic write replaces
+    /// the *link* with a regular file, forking the user's config from the
+    /// repo it lives in.
+    func testASymlinkedSettingsFileStaysALinkAndItsTargetIsUpdated() throws {
+        let target = directory.appendingPathComponent("dotfiles/claude-settings.json")
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["model": "opus"]).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        try FileManager.default.createSymbolicLink(atPath: settingsPath, withDestinationPath: target.path)
+
+        HookInstaller.install(hookScriptPath: "/Apps/Atelier.app/atelier-hook", at: settingsPath)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: settingsPath)
+        XCTAssertEqual(attributes[.type] as? FileAttributeType, .typeSymbolicLink)
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: target)) as? [String: Any])
+        XCTAssertEqual(written["model"] as? String, "opus")
+        XCTAssertNotNil(written["hooks"])
+        let targetAttributes = try FileManager.default.attributesOfItem(atPath: target.path)
+        XCTAssertEqual((targetAttributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
+
+    /// The file can hold credentials (`env`, `apiKeyHelper`), so a user who
+    /// made it private keeps it private.
+    func testTheFilesPermissionsSurviveTheWrite() throws {
+        try write(["model": "opus"])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsPath)
+
+        HookInstaller.install(hookScriptPath: "/Apps/Atelier.app/atelier-hook", at: settingsPath)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: settingsPath)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
+
+    /// `JSONSerialization` escapes `/` by default, which turns every path in
+    /// the user's file into `\/Users\/...` the first time we touch it.
+    func testSlashesAreNotEscaped() throws {
+        HookInstaller.install(hookScriptPath: "/Apps/Atelier.app/atelier-hook", at: settingsPath)
+
+        let text = try String(contentsOfFile: settingsPath, encoding: .utf8)
+        XCTAssertFalse(text.contains("\\/"), text)
+        XCTAssertTrue(text.contains("/Apps/Atelier.app/atelier-hook"))
+    }
+
     // MARK: - Uninstall
 
     func testUninstallRemovesEveryEventItInstalled() throws {
@@ -563,6 +623,25 @@ final class CursorHookInstallerTests: XCTestCase {
         HookInstaller.Cursor.install(hookScriptPath: "/Apps/My Atelier.app/atelier-hook", at: hooksPath)
 
         XCTAssertEqual(try commands(for: "stop"), ["\"/Apps/My Atelier.app/atelier-hook\" --cursor"])
+    }
+
+    /// The same three properties as the Claude writer: a dotfiles symlink
+    /// stays a link, a private file stays private, and paths are not escaped.
+    func testASymlinkedFileStaysALinkKeepsItsModeAndIsNotEscaped() throws {
+        let target = directory.appendingPathComponent("dotfiles/cursor-hooks.json")
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["version": 1]).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+        try FileManager.default.createSymbolicLink(atPath: hooksPath, withDestinationPath: target.path)
+
+        HookInstaller.Cursor.install(hookScriptPath: script, at: hooksPath)
+
+        let link = try FileManager.default.attributesOfItem(atPath: hooksPath)
+        XCTAssertEqual(link[.type] as? FileAttributeType, .typeSymbolicLink)
+        let targetAttributes = try FileManager.default.attributesOfItem(atPath: target.path)
+        XCTAssertEqual((targetAttributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        let text = try String(contentsOf: target, encoding: .utf8)
+        XCTAssertTrue(text.contains("\(script) --cursor"), text)
     }
 
     func testUninstallRemovesOnlyOurEntries() throws {

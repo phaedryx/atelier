@@ -91,8 +91,9 @@ enum HookInstaller {
 
     /// Reads `~/.claude/settings.json`, merges atelier-hook entries for all event types, and writes back atomically.
     /// - Parameter hookScriptPath: Absolute path to the `atelier-hook` script bundled in the app.
-    static func install(hookScriptPath: String, at path: String = settingsPath) {
+    static func install(hookScriptPath: String, at requestedPath: String = settingsPath) {
         let fm = FileManager.default
+        let path = resolvingLink(requestedPath)
 
         // The directory has to exist before the lock file can, and the lock has
         // to be held across the whole read → merge → write below.
@@ -125,6 +126,7 @@ enum HookInstaller {
             }
             settings = parsed
         }
+        let original = settings
 
         // Get or create the hooks dictionary
         var hooks = settings["hooks"] as? [String: Any] ?? [:]
@@ -185,27 +187,21 @@ enum HookInstaller {
 
         settings["hooks"] = hooks
 
-        // Write atomically
-        guard let jsonData = try? JSONSerialization.data(
-            withJSONObject: settings,
-            options: [.prettyPrinted, .sortedKeys]
-        ) else {
-            logger.error("Failed to serialize settings.json")
-            return
-        }
+        // Compared as parsed values, not bytes: this runs on every launch, and
+        // a file that already says what we would write is left exactly as it
+        // is — its formatting, key order and escaping are the user's.
+        guard !NSDictionary(dictionary: settings).isEqual(to: original) else { return }
 
-        do {
-            try jsonData.write(to: URL(fileURLWithPath: path), options: .atomic)
+        if writeJSON(settings, to: path) {
             logger.info("Installed atelier-hook in settings.json for \(hookEvents.count) event types")
-        } catch {
-            logger.error("Failed to write settings.json: \(error.localizedDescription)")
         }
     }
 
     // MARK: - Uninstall
 
     /// Removes all atelier-hook entries from `~/.claude/settings.json`, preserving everything else.
-    static func uninstall(at path: String = settingsPath) {
+    static func uninstall(at requestedPath: String = settingsPath) {
+        let path = resolvingLink(requestedPath)
         withSettingsLock(at: path) {
             removeEntries(at: path)
         }
@@ -257,20 +253,53 @@ enum HookInstaller {
 
         settings["hooks"] = hooks.isEmpty ? nil : hooks
 
-        guard let jsonData = try? JSONSerialization.data(
-            withJSONObject: settings,
-            options: [.prettyPrinted, .sortedKeys]
-        ) else {
-            logger.error("Failed to serialize settings.json")
-            return
-        }
-
-        do {
-            try jsonData.write(to: URL(fileURLWithPath: path), options: .atomic)
+        if writeJSON(settings, to: path) {
             logger.info("Uninstalled atelier-hook from settings.json")
-        } catch {
-            logger.error("Failed to write settings.json: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    // MARK: - Writing
+
+    /// Where a write to `path` should land: the file a symlink points at, or
+    /// `path` itself.
+    ///
+    /// Both files are commonly symlinks into a dotfiles repository, and an
+    /// atomic write *replaces* what is at the path — the link, not its
+    /// target — so writing through the link unresolved forked the user's
+    /// config away from the repo it lives in, with the new file's default mode.
+    /// Resolved before the lock is taken too, so every writer locks beside the
+    /// same file.
+    static func resolvingLink(_ path: String) -> String {
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    }
+
+    /// Serializes `object` and writes it atomically to `path`, which the caller
+    /// has already passed through `resolvingLink`, keeping the file's existing
+    /// permissions. Returns whether the write happened; failures are logged.
+    ///
+    /// `.withoutEscapingSlashes` because `JSONSerialization` otherwise writes
+    /// every `/` in the user's file as `\/` the first time it is touched.
+    @discardableResult
+    static func writeJSON(_ object: [String: Any], to path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        ) else {
+            logger.error("Failed to serialize \(name, privacy: .public)")
+            return false
+        }
+        let permissions = (try? FileManager.default.attributesOfItem(atPath: path))?[.posixPermissions]
+        do {
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        } catch {
+            logger.error("Failed to write \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+        if let permissions {
+            try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: path)
+        }
+        return true
     }
 
     // MARK: - Shapes
@@ -447,9 +476,10 @@ extension HookInstaller {
         /// touched.
         static func install(
             hookScriptPath: String,
-            at path: String = hooksPath,
+            at requestedPath: String = hooksPath,
             reclaimsLiveEntries: Bool = AppConstants.appID == "atelier"
         ) {
+            let path = resolvingLink(requestedPath)
             do {
                 try FileManager.default.createDirectory(
                     atPath: (path as NSString).deletingLastPathComponent,
@@ -493,7 +523,8 @@ extension HookInstaller {
         }
 
         /// Removes our entries from `~/.cursor/hooks.json`, keeping everything else.
-        static func uninstall(at path: String = hooksPath) {
+        static func uninstall(at requestedPath: String = hooksPath) {
+            let path = resolvingLink(requestedPath)
             guard FileManager.default.fileExists(atPath: path) else { return }
             withSettingsLock(at: path) {
                 guard var file = read(at: path), var hooks = file["hooks"] as? [String: Any] else { return }
@@ -546,15 +577,8 @@ extension HookInstaller {
         }
 
         private static func write(_ file: [String: Any], to path: String) {
-            guard let data = try? JSONSerialization.data(withJSONObject: file, options: [.prettyPrinted, .sortedKeys]) else {
-                logger.error("Failed to serialize ~/.cursor/hooks.json")
-                return
-            }
-            do {
-                try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            if writeJSON(file, to: path) {
                 logger.info("Updated atelier-hook entries in ~/.cursor/hooks.json")
-            } catch {
-                logger.error("Failed to write ~/.cursor/hooks.json: \(error.localizedDescription, privacy: .public)")
             }
         }
     }

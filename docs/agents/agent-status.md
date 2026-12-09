@@ -75,6 +75,14 @@ this build's own path) is removed from its entry — the command, never the entr
 a wrong-kind command — and ours is added. A command at another *live* path still stands, from
 any build: the Claude half has no `reclaimsLiveEntries`, because nothing has gone wrong there
 that release-wins would fix, and adopting it would be a policy change rather than this repair.
+
+**Both files are written only when their content changes, through a symlink, and in the
+file's own mode** (`HookInstaller.writeJSON`). Install runs on every launch, and both files are
+commonly symlinks into a dotfiles repository. The Claude writer used to rewrite on every launch
+regardless; an atomic write replaces the *link* with a regular file in the default mode, forking
+the user's config from its repo; and `JSONSerialization` escaped every `/` as `\/`. The change
+check compares parsed values, not bytes, so a file in a format we would never write is still
+left alone when it already says the right thing.
 - **A Cursor payload's `transcript_path` is dropped** (`mapHookEvent`, keyed on
   `cursor_version`, which only Cursor sends). It names a Cursor transcript, which the context
   meter would read as Claude's format.
