@@ -8,6 +8,34 @@ private let logger = Logger(subsystem: "atelier", category: "environment")
 
 @MainActor
 final class AppEnvironment: ObservableObject {
+    /// Where `refreshPathValidity`'s per-worktree git probes run: four at a time,
+    /// on threads of their own.
+    ///
+    /// They ran as task-group children on the cooperative pool, and each one is a
+    /// `ProcessRunner` capture that blocks its thread for the child's whole life
+    /// — the shape `docs/agents/processes.md` measured parking every cooperative
+    /// thread. Two groups of one task per worktree, on a 15-second timer, is that
+    /// shape scaled by the number of workstreams. The group's children now only
+    /// *await* here, which suspends rather than blocks, and the bound keeps a
+    /// project with many worktrees from spawning that many gits at once.
+    nonisolated static let probeQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "atelier.path-validity-probes"
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .utility
+        return queue
+    }()
+
+    /// Runs blocking `work` on `probeQueue` and suspends the caller until it
+    /// answers.
+    nonisolated static func onProbeQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            probeQueue.addOperation {
+                continuation.resume(returning: work())
+            }
+        }
+    }
+
     // Published backing values are mutated through `commitChanges` so a batch of
     // cache updates produces a single `objectWillChange` notification.
     var toolStatus = ToolStatus()
@@ -698,12 +726,14 @@ final class AppEnvironment: ObservableObject {
             ) { group in
                 for path in validPaths {
                     group.addTask {
-                        let info = Git.Operations.repoInfo(at: path)
-                        return (
-                            path,
-                            info.branch,
-                            Worktree.Cleanliness(isDirty: info.isDirty, isDirtyUnknown: info.isDirtyUnknown)
-                        )
+                        await AppEnvironment.onProbeQueue {
+                            let info = Git.Operations.repoInfo(at: path)
+                            return (
+                                path,
+                                info.branch,
+                                Worktree.Cleanliness(isDirty: info.isDirty, isDirtyUnknown: info.isDirtyUnknown)
+                            )
+                        }
                     }
                 }
                 var collected: [String: (branch: String?, cleanliness: Worktree.Cleanliness)] = [:]
@@ -718,7 +748,7 @@ final class AppEnvironment: ObservableObject {
                 of: (String, Worktree.State).self
             ) { group in
                 for (path, projectDir) in worktreeToProject {
-                    group.addTask {
+                    group.addTask { await AppEnvironment.onProbeQueue {
                         let state = Worktree.State(
                             // Filled in from `probes` below rather than probed here. It
                             // is the same question `repoInfo`'s `isDirty` already
@@ -733,7 +763,7 @@ final class AppEnvironment: ObservableObject {
                             hasRemote: Git.Operations.hasRemote(at: path)
                         )
                         return (path, state)
-                    }
+                    } }
                 }
                 var collected: [String: Worktree.State] = [:]
                 for await (path, state) in group {

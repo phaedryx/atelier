@@ -50,6 +50,12 @@ detached drain here, however tidy it looks; the corollary for callers is that th
 thread is blocked for the child's whole life, so `capture` belongs off the main
 actor and off any pool narrow enough to matter.
 
+`AppEnvironment.refreshPathValidity` is the caller that broke that corollary longest: its
+per-worktree probes were task-group children, each blocking a cooperative thread, two groups of
+one task per worktree every 15 seconds. They now `await AppEnvironment.onProbeQueue`, an
+`OperationQueue` bounded at four, so the children suspend instead of block. The serial
+per-project loop before them still runs on the sweep's one detached task.
+
 State that invariant about the *pump* and not about the whole call, because one
 off-thread dependency is left: `exited.wait` is signalled from
 `process.terminationHandler`, which Foundation delivers on machinery
