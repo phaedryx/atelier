@@ -45,7 +45,7 @@ extension IPC.Service {
     }
 
     /// The `group` argument: nil means no filter (absent and empty read alike),
-    /// anything else must be one of the seven names.
+    /// anything else must be one of the six names.
     func groupArgument(_ arguments: ToolArguments) throws -> Workstream.Group? {
         guard let raw = arguments.optionalTrimmed("group") else { return nil }
         guard let group = Workstream.Group(rawValue: raw) else {

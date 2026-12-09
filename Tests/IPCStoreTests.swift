@@ -174,7 +174,7 @@ final class IPCStoreTests: XCTestCase {
         let peerC = await store.registerPeer(name: "C", role: "plugin")
 
         // Act
-        let messages = try await store.broadcast(from: peerA.id, content: "announcement")
+        let messages = try await store.broadcast(from: peerA.id, content: "announcement", to: store.listPeers().map(\.id))
 
         // Assert — messages delivered to B and C, not A
         XCTAssertEqual(messages.count, 2,
@@ -558,7 +558,7 @@ final class IPCStoreTests: XCTestCase {
         await store._testSetPeerLastSeen(peerId: peerC.id, date: oneSecondAgo)
 
         // Act
-        _ = try await store.broadcast(from: peerA.id, content: "announcement")
+        _ = try await store.broadcast(from: peerA.id, content: "announcement", to: store.listPeers().map(\.id))
 
         // Assert
         let updatedB = await store.peerStatus(id: peerB.id)
@@ -760,7 +760,7 @@ final class IPCStoreTests: XCTestCase {
         let peerB = await store.registerPeer(name: "B", role: "terminal")
         let peerC = await store.registerPeer(name: "C", role: "plugin")
 
-        _ = try await store.broadcast(from: peerA.id, content: "broadcast")
+        _ = try await store.broadcast(from: peerA.id, content: "broadcast", to: store.listPeers().map(\.id))
 
         // Age A's lastSeen to 11 min ago. Neither B nor C has received yet.
         let elevenMinutesAgo = Date().addingTimeInterval(-11 * 60)
@@ -785,7 +785,7 @@ final class IPCStoreTests: XCTestCase {
         let peerB = await store.registerPeer(name: "B", role: "terminal")
         let peerC = await store.registerPeer(name: "C", role: "plugin")
 
-        _ = try await store.broadcast(from: peerA.id, content: "broadcast")
+        _ = try await store.broadcast(from: peerA.id, content: "broadcast", to: store.listPeers().map(\.id))
 
         // B receives its copy (deleting it from B's inbox); C has not.
         _ = await store.receiveMessages(for: peerB.id)
@@ -814,7 +814,7 @@ final class IPCStoreTests: XCTestCase {
         let peerB = await store.registerPeer(name: "B", role: "terminal")
         let peerC = await store.registerPeer(name: "C", role: "plugin")
 
-        _ = try await store.broadcast(from: peerA.id, content: "broadcast")
+        _ = try await store.broadcast(from: peerA.id, content: "broadcast", to: store.listPeers().map(\.id))
 
         // B and C both receive
         _ = await store.receiveMessages(for: peerB.id)

@@ -231,18 +231,18 @@ extension IPC {
         /// A recipient whose inbox is full is skipped (see `isFull`); the caller
         /// tells the sender by comparing the audience with what came back.
         ///
-        /// `recipients` narrows the audience — the caller passes the peers the
-        /// sender is actually allowed to reach, since project scoping is the app's
-        /// business and not something this store can see.
-        func broadcast(from senderID: UUID, content: String, to recipients: [UUID]? = nil) throws -> [Message] {
+        /// `recipients` is the audience, and it is required: the caller passes the
+        /// peers the sender is actually allowed to reach, since project scoping is
+        /// the app's business and not something this store can see. It used to
+        /// default to every peer, which made "forgot to scope" a cross-project
+        /// broadcast rather than a compile error.
+        func broadcast(from senderID: UUID, content: String, to recipients: [UUID]) throws -> [Message] {
             guard content.utf8.count <= maxContentSize else { throw Error.contentTooLarge }
             guard aliveOrPurge(senderID) != nil else { throw Error.unregisteredPeer }
 
             let now = Date()
             var messages: [Message] = []
-            let audience = recipients ?? Array(peers.keys)
-
-            for recipientID in audience where recipientID != senderID {
+            for recipientID in recipients where recipientID != senderID {
                 guard aliveOrPurge(recipientID) != nil, !isFull(recipientID) else { continue }
 
                 let message = Message(id: UUID(), from: .peer(senderID), to: recipientID, content: content, timestamp: now)

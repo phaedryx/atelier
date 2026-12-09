@@ -843,7 +843,6 @@ extension IPC {
     }
 
     enum Payload: Codable {
-        case peers([PeerInfo])
         case peerList(PeerList)
         case peer(PeerInfo)
         /// The messages this read drained, and how many are still queued

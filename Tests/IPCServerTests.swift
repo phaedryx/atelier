@@ -727,7 +727,7 @@ final class IPCServerTests: XCTestCase {
         let answer = agent.callTool("list_peers")
 
         XCTAssertEqual(stub.count(of: .listPeers), 2, "a read is safe to re-send, and the recovery depends on it")
-        XCTAssertEqual(answer, "No other agents are registered in this project.")
+        XCTAssertEqual(answer, "You: no group\nNo other agents are registered in this project.")
     }
 
     /// The bug this branch fixes: `IPCTransport.roundTrip` set `SO_RCVTIMEO`
@@ -1245,7 +1245,7 @@ private final class HangUpListener {
                 lastUserPromptSecondsAgo: nil
             )))
         case .listPeers:
-            .success(id: request.id, .peers([]))
+            .success(id: request.id, .peerList(IPC.PeerList(callerGroup: nil, peers: [])))
         default:
             .success(id: request.id, .text("the stub answered \(request.tool.rawValue)"))
         }

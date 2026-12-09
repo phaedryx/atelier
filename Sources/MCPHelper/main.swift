@@ -253,8 +253,6 @@ func renderPeers(_ peers: [IPC.PeerInfo]) -> String {
 /// Renders a payload as the plain text an agent reads.
 func renderText(_ payload: IPC.Payload?) -> String {
     switch payload {
-    case let .peers(peers):
-        return renderPeers(peers)
     case let .peerList(list):
         let header = list.callerGroup.map { "You: group=\($0)" } ?? "You: no group"
         return header + "\n" + renderPeers(list.peers)
@@ -521,8 +519,10 @@ final class IPCBridge {
     /// listens on a new port with a new token.
     private var endpoint: IPC.Endpoint?
     /// The identity `register_peer` handed this session. Sent with every later
-    /// request, so a reconnect renames the same peer instead of stranding its
-    /// inbox behind a dead id.
+    /// request, so a second `register_peer` renames the same peer instead of
+    /// minting another. Dropped whenever the connection is lost — the app
+    /// retires a peer when its socket closes, and a restarted app never saw it —
+    /// so the next call registers afresh (see `call` and `ensureRegistered`).
     private var peerID: String?
     /// What this session registered as, replayed after a reconnect so the agent
     /// does not have to notice that Atelier restarted.
