@@ -166,4 +166,43 @@ final class CommandLineToolsTests: XCTestCase {
         XCTAssertEqual(resolved, "/other/bin/mytool")
         XCTAssertEqual(Array(probed.prefix(2)), ["/custom/bin/mytool", "/other/bin/mytool"])
     }
+
+    // MARK: - Login-shell PATH cache
+
+    /// A cold login shell (nvm, conda) can outlast the 10s bound on the first
+    /// call of a session. That failure used to be cached for the whole session,
+    /// so every later lookup skipped the login PATH and setup steps could not
+    /// find `bundle` or `pnpm`. A failure is retried after a backoff; a success
+    /// is cached for good.
+    func testAFailedLoginShellLookupIsRetriedAfterABackoffAndASuccessIsKept() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        var probes = 0
+        var answer: Data?
+        let cache = CommandLineTools.ShellPathCache(
+            now: { now },
+            probe: { _, _ in
+                probes += 1
+                return answer
+            }
+        )
+
+        XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
+        XCTAssertEqual(probes, 1)
+
+        // Inside the backoff: no new probe, so a failing shell does not cost
+        // every caller another ten seconds.
+        now += 1
+        XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
+        XCTAssertEqual(probes, 1)
+
+        // Past it: tried again, and this time the warm shell answers.
+        answer = Data("/opt/homebrew/bin:/usr/bin\n".utf8)
+        now += CommandLineTools.ShellPathCache.initialBackoff + 1
+        XCTAssertEqual(cache.resolve(shell: "/bin/zsh"), "/opt/homebrew/bin:/usr/bin")
+        XCTAssertEqual(probes, 2)
+
+        now += 3600
+        XCTAssertEqual(cache.resolve(shell: "/bin/zsh"), "/opt/homebrew/bin:/usr/bin")
+        XCTAssertEqual(probes, 2, "a success is cached for the session")
+    }
 }
