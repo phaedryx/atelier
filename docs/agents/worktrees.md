@@ -114,6 +114,13 @@ fallback that used to stand there reached `removeWorktree`, `deleteLocalBranch`
 and `dispose` against the user's main checkout. `purgeOrphanWorktree` is the same
 operation for a worktree no workstream owns, with its own `orphanPurgeWarning`.
 
+**The warning is asked twice.** `PurgeConfirmation.present` computes it when the alert is raised,
+and `perform` runs the same probe again when the user clicks, because the agent goes on writing
+while they read and the purge goes straight to `worktree remove --force`. A changed answer raises
+the alert again with the new warning instead of purging. The re-check is its own task
+(`pendingRecheck`), deliberately outside `cancel()`'s reach: SwiftUI writes `isPresented = false`
+as the alert closes, and letting that cancel the re-check made every confirmed purge a no-op.
+
 ### Base branch
 `BaseBranchSetting` (`atelier.baseBranch`, Settings → General) chooses the branch new worktrees
 are cut from: `main`, `master`, `trunk`, `develop`, or `repositoryDefault`, which asks

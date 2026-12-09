@@ -94,6 +94,7 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
         await settle(confirmation)
 
         confirmation.perform(archiving: nil) { _ in }
+        await settle(confirmation)
 
         XCTAssertEqual(spy.orphanPurges.count, 1)
         XCTAssertEqual(spy.orphanPurges.first?.projectDirectory, projectDirectory)
@@ -114,6 +115,7 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
             purgesSeenWhenClosureRan = spy.orphanPurges.count
             completions.append(completion)
         }
+        await settle(confirmation)
 
         XCTAssertEqual(completions, [.orphanWorktree(path: "\(projectDirectory)/stray")])
         XCTAssertEqual(purgesSeenWhenClosureRan, 1, "the closure must run after the purge, not before")
@@ -128,6 +130,7 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
         XCTAssertTrue(confirmation.isPresented)
 
         confirmation.perform(archiving: nil) { _ in }
+        await settle(confirmation)
 
         XCTAssertFalse(confirmation.isPresented)
         XCTAssertNil(confirmation.warning)
@@ -149,6 +152,7 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
 
         var closureRan = false
         confirmation.perform(archiving: nil) { _ in closureRan = true }
+        await settle(confirmation)
 
         XCTAssertTrue(spy.orphanPurges.isEmpty, "no Archiver method may be reached")
         XCTAssertFalse(closureRan, "the post-purge closure reads as 'it happened'")
@@ -166,6 +170,7 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
         await settle(confirmation)
 
         confirmation.perform(archiving: nil) { _ in }
+        await settle(confirmation)
 
         XCTAssertTrue(spy.orphanPurges.isEmpty)
     }
@@ -180,6 +185,7 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
         await settle(confirmation)
 
         confirmation.perform(archiving: nil) { _ in }
+        await settle(confirmation)
 
         XCTAssertTrue(spy.orphanPurges.isEmpty)
     }
@@ -196,10 +202,60 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
 
         var closureRan = false
         confirmation.perform(archiving: nil) { _ in closureRan = true }
+        await settle(confirmation)
 
         XCTAssertTrue(spy.orphanPurges.isEmpty)
         XCTAssertFalse(closureRan)
         XCTAssertFalse(confirmation.isPresented)
+    }
+
+    // MARK: - The stale snapshot
+
+    /// The warning is computed when the alert is raised, and the agent in the
+    /// workstream goes on writing while the user reads it. Clicking "Purge" over
+    /// "nothing would be lost" must not `--force` away work that appeared since:
+    /// `perform` probes again and, when the answer changed, shows the new one
+    /// instead of purging.
+    func test_perform_rePresentsInsteadOfPurgingWhenTheWarningChanged() async throws {
+        let worktree = try cleanCloneWithARemote()
+        defer { try? FileManager.default.removeItem(atPath: worktree.deletingLastPathComponent().path) }
+
+        let spy = Spy()
+        let confirmation = confirmation(spy)
+        confirmation.confirm(orphanWorktree: worktree.path, projectDirectory: projectDirectory)
+        await settle(confirmation)
+        XCTAssertNil(confirmation.warning, "precondition: a clean clone has nothing at stake")
+
+        try "new work".write(to: worktree.appendingPathComponent("agent.txt"), atomically: true, encoding: .utf8)
+
+        var closureRan = false
+        confirmation.perform(archiving: nil) { _ in closureRan = true }
+        await settle(confirmation)
+
+        XCTAssertTrue(spy.orphanPurges.isEmpty, "work appeared after the alert was raised; nothing may be purged")
+        XCTAssertFalse(closureRan)
+        XCTAssertTrue(confirmation.isPresented, "the user must be asked again, with the new warning")
+        XCTAssertNotNil(confirmation.warning)
+        XCTAssertEqual(confirmation.confirmButtonTitle, "Purge Anyway")
+    }
+
+    /// SwiftUI writes `isPresented = false` as the alert closes, around the
+    /// button's own action. That write is a dismissal of an alert already
+    /// answered, and must not cancel the re-check `perform` started — or every
+    /// confirmed purge would silently do nothing.
+    func test_perform_survivesTheAlertsOwnDismissal() async {
+        let spy = Spy()
+        let confirmation = confirmation(spy)
+        confirmation.confirm(
+            orphanWorktree: "\(projectDirectory)/stray", projectDirectory: projectDirectory
+        )
+        await settle(confirmation)
+
+        confirmation.perform(archiving: nil) { _ in }
+        confirmation.isPresented = false
+        await settle(confirmation)
+
+        XCTAssertEqual(spy.orphanPurges.count, 1)
     }
 
     // MARK: - Cancelling
@@ -222,6 +278,7 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
 
         // And an answered alert reaches no Archiver method.
         confirmation.perform(archiving: nil) { _ in XCTFail("nothing is pending") }
+        await settle(confirmation)
         XCTAssertTrue(spy.orphanPurges.isEmpty)
     }
 
@@ -290,6 +347,35 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
     /// before reading either.
     private func settle(_ confirmation: Workstream.PurgeConfirmation) async {
         await confirmation.pendingWarning?.value
+        await confirmation.pendingRecheck?.value
+    }
+
+    /// A clone, so `hasUnpushedCommits` has a remote to measure against and a
+    /// clean tree reads as nothing at stake. Returns the clone; its parent holds
+    /// the origin too, and is what the caller removes.
+    private func cleanCloneWithARemote() throws -> URL {
+        let root = try URL(fileURLWithPath: temporaryDirectory())
+        let origin = root.appendingPathComponent("origin")
+        try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: true)
+        XCTAssertTrue(git(["init", "-b", "main"], in: origin))
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "init"], in: origin))
+        let clone = root.appendingPathComponent("clone")
+        XCTAssertTrue(git(["clone", origin.path, clone.path], in: root))
+        return clone
+    }
+
+    @discardableResult
+    private func git(_ args: [String], in dir: URL) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = args
+        process.currentDirectoryURL = dir
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
     }
 
     private func temporaryDirectory() throws -> String {

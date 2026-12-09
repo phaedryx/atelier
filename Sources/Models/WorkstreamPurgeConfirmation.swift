@@ -237,6 +237,10 @@ extension Workstream {
         @Published private(set) var target: Target?
         @Published private(set) var warning: String?
 
+        /// The probe that produced `warning`, kept with the target so `perform`
+        /// can ask the same question again at the moment of the click.
+        private var probe: (@Sendable () -> String?)?
+
         /// The warning probe `confirm` has in flight, or nil.
         ///
         /// Stored for two things that are one mechanism. `cancel()` has to stop
@@ -246,6 +250,16 @@ extension Workstream {
         /// await, since `confirm` no longer publishes anything by the time it
         /// returns.
         private(set) var pendingWarning: Task<Void, Never>?
+
+        /// `perform`'s re-check, or nil.
+        ///
+        /// Separate from `pendingWarning` because it answers to an alert that
+        /// has already been **accepted**, and nothing that cancels a probe may
+        /// cancel it: SwiftUI writes `isPresented = false` as the alert closes,
+        /// which calls `cancel()`, and a confirm for another target cancels the
+        /// probe before it. Either would otherwise drop a purge the user
+        /// confirmed, silently.
+        private(set) var pendingRecheck: Task<Void, Never>?
 
         private let operations: Operations
 
@@ -345,14 +359,20 @@ extension Workstream {
             // answer must not land after the newer one.
             pendingWarning?.cancel()
             pendingWarning = Task { [weak self] in
-                let warning = await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        continuation.resume(returning: probe())
-                    }
-                }
+                let warning = await Self.run(probe)
                 guard !Task.isCancelled else { return }
                 self?.warning = warning
+                self?.probe = probe
                 self?.target = target
+            }
+        }
+
+        /// A probe, off the main actor and off the cooperative pool — see `present`.
+        private nonisolated static func run(_ probe: @escaping @Sendable () -> String?) async -> String? {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: probe())
+                }
             }
         }
 
@@ -363,6 +383,7 @@ extension Workstream {
             pendingWarning = nil
             target = nil
             warning = nil
+            probe = nil
         }
 
         // MARK: - Doing
@@ -374,11 +395,49 @@ extension Workstream {
         ///
         /// The target is cleared either way, because the alert is answered
         /// either way.
-        func perform(archiving context: ArchiveContext?, then: (Completion) -> Void) {
+        ///
+        /// **The warning is asked again before anything is destroyed.** It was
+        /// computed when the alert was raised, and the agent in the workstream
+        /// goes on writing while the user reads it; the purge then goes straight
+        /// to `worktree remove --force`. So the same probe runs once more, off
+        /// the main actor, and when its answer differs from the one the user
+        /// accepted the alert is raised again with the new warning instead of
+        /// purging. That narrows the window to the probe's own length rather than
+        /// the user's reading time; it cannot close it, and nothing short of
+        /// stopping the agent first could. See `pendingRecheck` for why the
+        /// re-check is not cancellable.
+        func perform(archiving context: ArchiveContext?, then: @escaping (Completion) -> Void) {
             guard let target else { return }
+            let accepted = warning
+            let probe = probe
             self.target = nil
             warning = nil
+            self.probe = nil
 
+            guard let probe else {
+                execute(target, archiving: context, then: then)
+                return
+            }
+            pendingRecheck = Task { [weak self] in
+                let current = await Self.run(probe)
+                guard let self else { return }
+                guard current == accepted else {
+                    logger.notice("Purge warning changed since the alert was raised; asking again")
+                    // Unless another confirmation has the alert by now: that one
+                    // stands, and this purge is simply not performed. (One still
+                    // probing publishes over this when it lands, which is the
+                    // same answer — the newer question wins.)
+                    guard self.target == nil else { return }
+                    self.warning = current
+                    self.probe = probe
+                    self.target = target
+                    return
+                }
+                execute(target, archiving: context, then: then)
+            }
+        }
+
+        private func execute(_ target: Target, archiving context: ArchiveContext?, then: (Completion) -> Void) {
             switch target {
             case let .workstream(id, name):
                 guard let context else {
