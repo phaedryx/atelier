@@ -152,34 +152,79 @@ private func readTerminalClipboard(
     }
 }
 
-/// Approves whatever libghostty asks to confirm.
+/// Which clipboard requests Atelier approves when libghostty asks it to
+/// confirm one: **everything except a program reading the clipboard.**
 ///
-/// Atelier has never prompted: it completes every read as already confirmed,
-/// so for reads this is never called. It exists because 1.4 added the Kitty
-/// clipboard protocol, whose *write* path asks for confirmation under
-/// `clipboard-write = ask` (a setting read from the user's own ghostty config)
-/// with no read Atelier could pre-confirm — and the Zig side holds the
-/// callback as a non-optional function pointer, so `nil` is a crash on that
-/// path. Approving extends the no-prompt policy to Kitty writes, which is what
-/// the OSC 52 write path already does by ignoring its `confirm` flag. The
-/// contents are borrowed only for the duration of this call, which is why the
-/// completion happens inside it rather than after a hop.
+/// libghostty asks only when its own policy says to. A read completed with
+/// `confirmed: false` (see `completeClipboardRead`) is checked against the
+/// user's ghostty config — `clipboard-read` (default `ask`) for OSC 52 and
+/// Kitty reads, `clipboard-paste-protection` for a paste — and lands here only
+/// when that check wants a human. Atelier has no prompt to show, so an OSC 52
+/// or Kitty read under `ask` is denied, which is what a user who clicked "Deny"
+/// would get; one under `allow` never reaches this function. A user paste and
+/// either write keep the no-prompt behaviour Atelier always had.
+///
+/// Reads used to be completed as already confirmed, which skipped
+/// `clipboard-read` entirely: any program in any terminal — something an agent
+/// ran, or a remote host over ssh — could read whatever the user last copied
+/// with one escape sequence and no prompt.
+///
+/// A Swift enum rather than `ghostty_clipboard_request_e` so the decision is
+/// testable: the test target does not see the bridging header.
+enum TerminalClipboardPolicy {
+    enum Request: CaseIterable {
+        case paste, list, osc52Read, osc52Write, kittyRead, kittyWrite
+    }
+
+    static func approves(_ request: Request) -> Bool {
+        switch request {
+        case .paste, .list, .osc52Write, .kittyWrite: true
+        case .osc52Read, .kittyRead: false
+        }
+    }
+}
+
+extension TerminalClipboardPolicy.Request {
+    init?(_ request: ghostty_clipboard_request_e) {
+        switch request {
+        case GHOSTTY_CLIPBOARD_REQUEST_PASTE: self = .paste
+        case GHOSTTY_CLIPBOARD_REQUEST_LIST: self = .list
+        case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ: self = .osc52Read
+        case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE: self = .osc52Write
+        case GHOSTTY_CLIPBOARD_REQUEST_KITTY_READ: self = .kittyRead
+        case GHOSTTY_CLIPBOARD_REQUEST_KITTY_WRITE: self = .kittyWrite
+        default: return nil
+        }
+    }
+}
+
+/// Answers libghostty's confirmation request with `TerminalClipboardPolicy`.
+///
+/// Called for a read only when ghostty's own policy wants a human (see that
+/// type), and for a Kitty write under `clipboard-write = ask`. The Zig side
+/// holds the callback as a non-optional function pointer, so `nil` is a crash
+/// on either path. It is called synchronously from inside
+/// `ghostty_surface_complete_clipboard_request`, and the contents are borrowed
+/// only for the duration of this call, which is why the completion happens
+/// inside it rather than after a hop.
 private func confirmTerminalClipboardRead(
     _ userdata: UnsafeMutableRawPointer?,
     _ confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
     _ state: UnsafeMutableRawPointer?,
-    _: ghostty_clipboard_request_e
+    _ request: ghostty_clipboard_request_e
 ) {
     guard let userdata, let state else { return }
     let userdataBits = UInt(bitPattern: userdata)
     let stateBits = UInt(bitPattern: state)
     let confirmBits = confirm.map { UInt(bitPattern: $0) }
+    // An unknown kind from a newer libghostty is denied, not approved.
+    let approved = TerminalClipboardPolicy.Request(request).map(TerminalClipboardPolicy.approves) ?? false
     let approve = {
         let userdata = UnsafeMutableRawPointer(bitPattern: userdataBits)!
         let state = UnsafeMutableRawPointer(bitPattern: stateBits)!
         let surfaceView = Unmanaged<TerminalView>.fromOpaque(userdata).takeUnretainedValue()
         guard let surface = surfaceView.surface else { return }
-        guard let confirmBits,
+        guard approved, let confirmBits,
               let confirm = UnsafePointer<ghostty_clipboard_confirm_s>(bitPattern: confirmBits)
         else {
             ghostty_surface_deny_clipboard_request(surface, state)
@@ -287,15 +332,19 @@ private func completeClipboardRead(
             let availablePointers: [UnsafePointer<CChar>?] = available.map { _ in UnsafePointer(mimeStr) }
             contents.withUnsafeBufferPointer { contentsBuffer in
                 availablePointers.withUnsafeBufferPointer { availableBuffer in
-                    // `confirmed` is Atelier's standing policy, not a shortcut:
-                    // pastes are never held for a prompt. See
-                    // `confirmTerminalClipboardRead`.
+                    // Unconfirmed, so ghostty applies the user's `clipboard-read`
+                    // and paste-protection settings and calls
+                    // `confirmTerminalClipboardRead` with the request's kind
+                    // when one wants a human. This callback is not told the
+                    // kind, so this is the only place a program's read can be
+                    // told apart from a paste. Do not set it back to `true`:
+                    // that pre-confirms OSC 52 reads past `clipboard-read`.
                     var complete = ghostty_clipboard_complete_s(
                         contents: contentsBuffer.baseAddress,
                         contents_len: contentsBuffer.count,
                         available: availableBuffer.baseAddress,
                         available_len: availableBuffer.count,
-                        confirmed: true,
+                        confirmed: false,
                         remember: false
                     )
                     ghostty_surface_complete_clipboard_request(surface, &complete, state)
