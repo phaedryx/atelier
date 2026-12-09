@@ -12,7 +12,7 @@ checks rather than a comment:
 |---|---|---|
 | Messaging | `register_peer`, `list_peers`, `send_message`, `receive_messages`, `broadcast`, `get_peer_status` | none needed — text between agents, nothing a user can see |
 | Workspace reads | `list_tabs`, `read_review_comments`, `check_verification`, `list_verification_checks`, `list_processes`, `read_process_logs`, `read_whiteboard`, `get_session_checkpoint`, `get_initialization_state`, `get_shortcut_story` | none needed — answers about the caller's own workstream |
-| Workspace actions | `open_agent_tab`, `open_editor`, `open_tab`, `close_tab`, `request_attention`, `create_workstream`, `create_shortcut_workstream`, `start_verification`, `start_execution`, `stop_execution`, `start_process`, `stop_process`, `restart_process`, `whiteboard_add`, `whiteboard_update`, `whiteboard_delete`, `update_session_checkpoint` | see below |
+| Workspace actions | `open_agent_tab`, `open_editor`, `open_tab`, `close_tab`, `request_attention`, `create_workstream`, `create_shortcut_workstream`, `start_verification`, `start_execution`, `stop_execution`, `start_process`, `stop_process`, `restart_process`, `whiteboard_add`, `whiteboard_add_layout`, `whiteboard_update`, `whiteboard_delete`, `update_session_checkpoint` | see below |
 | Project tasks | `add_task`, `get_pending_tasks`, `list_tasks`, `claim_task`, `complete_task`, `fail_task` | see "The project task queue" below — project-scoped, and ungated for a third reason distinct from the two above |
 
 The messaging six were once the whole enum. Calix's IPC core is the same six, and everything it
@@ -448,10 +448,10 @@ working key but hide the button" — chrome, not capability. The token is the re
 a missing or revoked one arrives as `Shortcut.Error`'s own message, which is the only thing that
 says which of the two it is.
 
-**`create_workstream` inherits `bootstrap`'s policy by not touching it.** Creating a
-workstream runs the project's `bootstrap` namespace — the thing `PhasePolicy.plan` exists to
-decide. The
-handler never calls `AsyncSetupService.setupExistingWorktree`. It posts `.workstreamCreated`,
+**`create_workstream` inherits initialization's policy by not touching it.** Creating a
+workstream runs the project's `initialization.yaml` steps (`Sources/WorktreeSetup/`; the old
+`bootstrap` namespace is gone, and `PhasePolicy` now gates `dispose` alone). The handler never
+runs those steps itself. It posts `.workstreamCreated`,
 does the git work off the main thread, and posts `.workstreamWorktreeReady`; `ContentView`'s
 handler for that notification is what calls `Initialization.Runner`. Those three notifications are
 the seam, and going through them is also what gets path persistence, the HeadWatcher, the
@@ -843,8 +843,9 @@ a check's output exists only in a Ghostty surface Atelier keeps no copy of, so t
 send, while process-compose keeps its logs and serves them over the same control socket. The tail
 is bounded twice — a line count (100 default, 1000 ceiling, clamped rather than refused) and a
 64KB byte budget trimmed oldest-first, which says when it cut. The store's 64KB message cap is
-**not** what binds: a tool response is not an inbox message. `IPC.Server.maxFrameBytes` and the
-agent's own context are.
+**not** what binds: a tool response is not an inbox message. Nor is `IPC.Server.maxFrameBytes`,
+which checks only frames the server *receives* — no outbound reply is capped anywhere — so the
+byte budget and the agent's own context are the only bounds.
 
 ### The Info tab's two reads
 
