@@ -75,7 +75,7 @@ final class IPCServerTests: XCTestCase {
             }
             usleep(20_000)
         }
-        throw XCTSkip("IPC listener did not come up within \(timeout)s")
+        throw TestFailure("IPC listener did not come up within \(timeout)s")
     }
 
     private func connect(to endpoint: IPC.Endpoint) throws -> Int32 {
@@ -110,7 +110,7 @@ final class IPCServerTests: XCTestCase {
                 return try JSONDecoder().decode(IPC.Response.self, from: line)
             }
         }
-        throw XCTSkip("no IPC response within 5s")
+        throw TestFailure("no IPC response within 5s")
     }
 
     private func identity(project: String?, surfaceID: UUID = UUID()) -> IPC.ClientIdentity {
@@ -777,7 +777,7 @@ final class IPCServerTests: XCTestCase {
             usleep(20_000)
         }
         guard IPC.Endpoint.read() == nil else {
-            throw XCTSkip("the real listener did not release ipc.json")
+            throw TestFailure("the real listener did not release ipc.json")
         }
         let stub = try HangUpListener(hangingUpOn: tool)
         try FilePersistence.writeAtomically(
@@ -801,7 +801,7 @@ final class IPCServerTests: XCTestCase {
             usleep(20_000)
         }
         guard IPC.Endpoint.read() == nil else {
-            throw XCTSkip("the real listener did not release ipc.json")
+            throw TestFailure("the real listener did not release ipc.json")
         }
         let stub = try TrickleListener(trickling: tool, fragmentGap: fragmentGap, fragmentCount: fragmentCount)
         try FilePersistence.writeAtomically(
@@ -1085,7 +1085,7 @@ private final class HangUpListener {
         // Bound through a local rather than the stored property: a closure in an
         // initializer may not read `self` before every member has a value.
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw XCTSkip("could not open a stub listener socket") }
+        guard fd >= 0 else { throw TestFailure("could not open a stub listener socket") }
         listenFD = fd
 
         var reuse: Int32 = 1
@@ -1102,7 +1102,7 @@ private final class HangUpListener {
         }
         guard bound == 0, listen(fd, 8) == 0 else {
             close(fd)
-            throw XCTSkip("could not bind a stub listener")
+            throw TestFailure("could not bind a stub listener")
         }
 
         var assigned = sockaddr_in()
@@ -1114,7 +1114,7 @@ private final class HangUpListener {
         }
         guard named == 0 else {
             close(fd)
-            throw XCTSkip("could not read the stub listener's port")
+            throw TestFailure("could not read the stub listener's port")
         }
         port = assigned.sin_port.bigEndian
 
@@ -1242,7 +1242,7 @@ private final class TrickleListener {
         // Bound through a local rather than the stored property: a closure in an
         // initializer may not read `self` before every member has a value.
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw XCTSkip("could not open a stub listener socket") }
+        guard fd >= 0 else { throw TestFailure("could not open a stub listener socket") }
         listenFD = fd
 
         var reuse: Int32 = 1
@@ -1259,7 +1259,7 @@ private final class TrickleListener {
         }
         guard bound == 0, listen(fd, 8) == 0 else {
             close(fd)
-            throw XCTSkip("could not bind a stub listener")
+            throw TestFailure("could not bind a stub listener")
         }
 
         var assigned = sockaddr_in()
@@ -1271,7 +1271,7 @@ private final class TrickleListener {
         }
         guard named == 0 else {
             close(fd)
-            throw XCTSkip("could not read the stub listener's port")
+            throw TestFailure("could not read the stub listener's port")
         }
         port = assigned.sin_port.bigEndian
 
