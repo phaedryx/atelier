@@ -63,9 +63,18 @@ facts behind the wiring, all observed against cursor-agent 2026.10.19:
   workspace Cursor runs the hook in — in its place (`AtelierHookScriptTests`).
 - **Release wins the global entry, and that is not path-blindness left half-done.** An
   Atelier entry whose script is gone is replaced by any build; one at another *live* path is
-  replaced only by the release build (`reclaimsLiveEntries`). Path-blind (the Claude half's rule)
-  lets a debug build that installed first keep `~/.cursor/hooks.json` pointing into a worktree
-  that will be cleaned; path-greedy has debug and release fighting over it on every launch.
+  replaced only by the release build (`reclaimsLiveEntries`). Path-blind lets a debug build that
+  installed first keep `~/.cursor/hooks.json` pointing into a worktree that will be cleaned;
+  path-greedy has debug and release fighting over it on every launch.
+
+**The Claude half replaces dead entries too, and stops there.** `~/.claude/settings.json` used to
+be fully path-blind: any command containing `atelier-hook` counted as installed, so a first
+install from a mounted DMG or a since-cleaned worktree build left every Claude Code session on
+the machine running a missing command forever. Now a command whose script is gone (and is not
+this build's own path) is removed from its entry — the command, never the entry, the same rule as
+a wrong-kind command — and ours is added. A command at another *live* path still stands, from
+any build: the Claude half has no `reclaimsLiveEntries`, because nothing has gone wrong there
+that release-wins would fix, and adopting it would be a policy change rather than this repair.
 - **A Cursor payload's `transcript_path` is dropped** (`mapHookEvent`, keyed on
   `cursor_version`, which only Cursor sends). It names a Cursor transcript, which the context
   meter would read as Claude's format.

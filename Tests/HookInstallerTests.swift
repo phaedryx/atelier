@@ -125,14 +125,60 @@ final class HookInstallerTests: XCTestCase {
         }
     }
 
-    /// Detection is by command *containing* "atelier-hook", so an entry left by
-    /// an older install at a different path counts as already installed.
-    func testDoesNotAddASecondEntryWhenTheHookIsRegisteredUnderAnotherPath() throws {
-        try write(["hooks": ["Stop": [foreignEntry(command: "/old/location/atelier-hook")]]])
+    /// A script that exists somewhere else on disk, the way another Atelier's
+    /// bundled copy does.
+    private func liveScript(named name: String) throws -> String {
+        let url = directory.appendingPathComponent(name).appendingPathComponent("atelier-hook")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: url)
+        return url.path
+    }
+
+    /// Another copy of Atelier whose script is still on disk manages its own
+    /// entry: rewriting it here would have two installs fighting over the file.
+    func testALiveEntryAtAnotherPathIsLeftAlone() throws {
+        let other = try liveScript(named: "release")
+        try write(["hooks": ["Stop": [foreignEntry(command: other)]]])
 
         HookInstaller.install(hookScriptPath: "/new/location/atelier-hook", at: settingsPath)
 
-        XCTAssertEqual(try commands(for: "Stop", in: read()), ["/old/location/atelier-hook"])
+        XCTAssertEqual(try commands(for: "Stop", in: read()), [other])
+    }
+
+    /// The first install came from a mounted DMG or a worktree's debug build
+    /// that has since been cleaned. Left alone, every Claude Code session on the
+    /// machine runs a missing command for every event, forever.
+    func testAnEntryWhoseScriptIsGoneIsReplaced() throws {
+        try write(["hooks": [
+            "Stop": [foreignEntry(command: "/gone/worktree/atelier-hook")],
+            "PermissionRequest": [foreignEntry(command: "\"/Volumes/Atelier 1/atelier-hook\" --permission")],
+        ]])
+
+        HookInstaller.install(hookScriptPath: "/new/location/atelier-hook", at: settingsPath)
+
+        let settings = try read()
+        XCTAssertEqual(try commands(for: "Stop", in: settings), ["/new/location/atelier-hook"])
+        XCTAssertEqual(try commands(for: "PermissionRequest", in: settings), ["/new/location/atelier-hook --permission"])
+    }
+
+    /// Dropping a dead command takes only that command out of its entry, the
+    /// same rule as replacing a wrong-kind one.
+    func testReplacingADeadEntryKeepsAUsersCommandInTheSameEntry() throws {
+        let mixed: [String: Any] = [
+            "matcher": "",
+            "hooks": [
+                ["type": "command", "command": "/gone/worktree/atelier-hook", "timeout": 5],
+                ["type": "command", "command": "/usr/local/bin/my-hook", "timeout": 10],
+            ],
+        ]
+        try write(["hooks": ["Stop": [mixed]]])
+
+        HookInstaller.install(hookScriptPath: "/new/location/atelier-hook", at: settingsPath)
+
+        XCTAssertEqual(
+            try commands(for: "Stop", in: read()),
+            ["/usr/local/bin/my-hook", "/new/location/atelier-hook"]
+        )
     }
 
     /// The upgrade path: a settings.json written by a build that registered
@@ -181,14 +227,14 @@ final class HookInstallerTests: XCTestCase {
     }
 
     /// Replacing a wrong-shaped entry must not turn into replacing someone
-    /// else's: the path stays out of the comparison, so another copy of Atelier
-    /// keeps managing its own entry.
-    func testAnotherPathsEntryOfTheRightShapeIsLeftAlone() throws {
-        try write(["hooks": ["PermissionRequest": [foreignEntry(command: "/old/atelier-hook --permission")]]])
+    /// else's: a live copy of Atelier at another path keeps managing its own.
+    func testAnotherLivePathsEntryOfTheRightShapeIsLeftAlone() throws {
+        let other = try liveScript(named: "release")
+        try write(["hooks": ["PermissionRequest": [foreignEntry(command: "\(other) --permission")]]])
 
         HookInstaller.install(hookScriptPath: "/new/atelier-hook", at: settingsPath)
 
-        XCTAssertEqual(try commands(for: "PermissionRequest", in: read()), ["/old/atelier-hook --permission"])
+        XCTAssertEqual(try commands(for: "PermissionRequest", in: read()), ["\(other) --permission"])
     }
 
     /// The entry Claude Code's own settings UI nudges a user towards: appending

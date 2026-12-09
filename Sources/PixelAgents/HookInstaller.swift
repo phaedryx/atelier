@@ -1,7 +1,8 @@
 // ABOUTME: Installs and uninstalls atelier-hook commands in ~/.claude/settings.json and ~/.cursor/hooks.json.
 // ABOUTME: Idempotent — detects our commands by "atelier-hook" and by which of the two
 // ABOUTME: invocations (report or decide) they ask for, and touches only those commands,
-// ABOUTME: never a whole entry a user has appended their own command into.
+// ABOUTME: never a whole entry a user has appended their own command into. A command
+// ABOUTME: whose script is gone is replaced; one at another live path is left alone.
 
 import Foundation
 import os
@@ -147,11 +148,22 @@ enum HookInstaller {
             // down with it. The entry itself goes only when removing ours
             // leaves it with nothing left to run.
             //
-            // The *path* deliberately stays out of the comparison. An entry
-            // pointing at another copy of Atelier is that copy's to manage, and
-            // rewriting it here would have two installs fighting over the file.
+            // A command whose script is gone goes the same way, and by the
+            // same rule — out of its entry, never the entry. The first install
+            // may have come from a mounted DMG or a worktree's debug build
+            // that has since been cleaned, and an entry still pointing there
+            // makes every Claude Code session on the machine run a missing
+            // command for every event. This build's own path is exempt: it is
+            // the one about to be written, whether or not it exists yet.
+            //
+            // A *live* path stays out of the comparison. An entry pointing at
+            // another copy of Atelier that is still on disk is that copy's to
+            // manage, and rewriting it here would have two installs fighting
+            // over the file.
             eventEntries = eventEntries.compactMap { entry in
-                removingAtelierHooks(from: entry) { $0 != kind }.entry
+                removingAtelierHooks(from: entry) { hookKind, hook in
+                    hookKind != kind || isDead(hook, besides: hookScriptPath)
+                }.entry
             }
 
             let alreadyInstalled = eventEntries.contains { entry in
@@ -222,7 +234,7 @@ enum HookInstaller {
             var eventChanged = false
             var filtered: [[String: Any]] = []
             for entry in eventEntries {
-                let (updated, changed) = removingAtelierHooks(from: entry) { _ in true }
+                let (updated, changed) = removingAtelierHooks(from: entry) { _, _ in true }
                 if changed {
                     eventChanged = true
                 }
@@ -287,13 +299,13 @@ enum HookInstaller {
     /// apart from "changed to something empty".
     private static func removingAtelierHooks(
         from entry: [String: Any],
-        where shouldRemove: (Kind) -> Bool
+        where shouldRemove: (Kind, [String: Any]) -> Bool
     ) -> (entry: [String: Any]?, changed: Bool) {
         guard let entryHooks = entry["hooks"] as? [[String: Any]] else { return (entry, false) }
 
         let kept = entryHooks.filter { hook in
             guard let kind = hookKind(of: hook) else { return true }
-            return !shouldRemove(kind)
+            return !shouldRemove(kind, hook)
         }
 
         guard kept.count != entryHooks.count else { return (entry, false) }
@@ -302,6 +314,25 @@ enum HookInstaller {
         var updated = entry
         updated["hooks"] = kept
         return (updated, true)
+    }
+
+    /// Whether a hook object of ours runs a script that is no longer on disk,
+    /// and is not at `ownPath` — the path the caller is about to install, which
+    /// is never dead to itself.
+    private static func isDead(_ hook: [String: Any], besides ownPath: String) -> Bool {
+        guard let command = hook["command"] as? String, scriptPath(in: command) != ownPath else { return false }
+        return !Cursor.scriptExists(in: hook)
+    }
+
+    /// The script a command runs: its first word, or its first quoted span —
+    /// the two forms both installers write.
+    static func scriptPath(in command: String) -> String {
+        let path: Substring = if command.hasPrefix("\"") {
+            command.dropFirst().prefix { $0 != "\"" }
+        } else {
+            command.prefix { $0 != " " }
+        }
+        return String(path)
     }
 
     /// One event's entries, tolerating the bare object Claude Code also accepts
@@ -492,17 +523,11 @@ extension HookInstaller {
             NSDictionary(dictionary: lhs).isEqual(to: rhs)
         }
 
-        /// Whether the script an entry runs is still on disk. The path is the
-        /// command's first word, or its first quoted span — the two forms
-        /// `install` writes.
+        /// Whether the script an entry runs is still on disk. Reads `command`,
+        /// so it takes a Cursor entry or a Claude hook object alike.
         static func scriptExists(in entry: [String: Any]) -> Bool {
             guard let command = entry["command"] as? String else { return false }
-            let path: Substring = if command.hasPrefix("\"") {
-                command.dropFirst().prefix { $0 != "\"" }
-            } else {
-                command.prefix { $0 != " " }
-            }
-            return FileManager.default.fileExists(atPath: String(path))
+            return FileManager.default.fileExists(atPath: scriptPath(in: command))
         }
 
         /// The file's contents, `[:]` when it does not exist, or nil when it
