@@ -231,10 +231,9 @@ struct AtelierApp: App {
             unsetenv(name)
         }
 
-        // Start the hook event receiver and wire it to the router and the
-        // sidebar agent-state tracker. `onEvent` is invoked on the main queue.
+        // Start the hook event receiver and wire it to the sidebar agent-state
+        // tracker. `onEvent` is invoked on the main queue.
         HookEventReceiver.shared.onEvent = { projectDir, event in
-            HookEventRouter.shared.route(projectDir: projectDir, event: event)
             MainActor.assumeIsolated {
                 // An event that arrived *is* proof the channel delivers — better
                 // proof than a synthetic ping, and free. Recorded first so a row
