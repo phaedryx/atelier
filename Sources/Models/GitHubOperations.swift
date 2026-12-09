@@ -239,8 +239,32 @@ extension GitHub {
         static func githubRemoteURL(at path: String) -> String? {
             guard let gitPath = Git.Operations.gitPath,
                   let remote = run(gitPath, args: ["remote", "get-url", "origin"], in: path),
-                  remote.contains("github.com") else { return nil }
+                  isGitHubRemote(remote) else { return nil }
             return remote
+        }
+
+        /// Whether a remote URL's *host* is github.com — scp-style
+        /// (`git@github.com:o/r`), `ssh://` and `https://` alike.
+        ///
+        /// This was `contains("github.com")`, which also matched
+        /// `github.com.evil.example`, `notgithub.com`, and any host with
+        /// `github.com` in its path.
+        static func isGitHubRemote(_ remote: String) -> Bool {
+            remoteHost(remote)?.lowercased() == "github.com"
+        }
+
+        private static func remoteHost(_ remote: String) -> String? {
+            let trimmed = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.contains("://") {
+                return URLComponents(string: trimmed)?.host
+            }
+            // scp-style: [user@]host:path
+            guard let colon = trimmed.firstIndex(of: ":") else { return nil }
+            let authority = trimmed[..<colon]
+            if let at = authority.lastIndex(of: "@") {
+                return String(authority[authority.index(after: at)...])
+            }
+            return String(authority)
         }
 
         /// Check if the project has a GitHub remote.
@@ -289,9 +313,14 @@ extension GitHub {
                 }
                 return URL(string: cleaned)
             }
-            // Already HTTPS
+            // Already HTTPS. Credentials dropped: an HTTPS remote can carry
+            // `user:token@`, and a browser URL lands in history and in whatever
+            // the page is shared to.
             if cleaned.hasPrefix("https://") || cleaned.hasPrefix("http://") {
-                return URL(string: cleaned)
+                guard var components = URLComponents(string: cleaned) else { return nil }
+                components.user = nil
+                components.password = nil
+                return components.url
             }
             return nil
         }

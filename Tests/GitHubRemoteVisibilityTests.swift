@@ -50,6 +50,41 @@ final class GitHubRemoteVisibilityTests: XCTestCase {
         XCTAssertNil(GitHub.Operations.githubRemoteURL(at: container.path))
     }
 
+    /// `contains("github.com")` accepted any remote with the string anywhere in it —
+    /// a host that merely *contains* it, or a path on another host that names it.
+    func testOnlyAGitHubHostCountsAsAGitHubRemote() {
+        for remote in [
+            "git@github.com:acme/widgets.git",
+            "https://github.com/acme/widgets.git",
+            "ssh://git@github.com/acme/widgets.git",
+            "https://user:token@github.com/acme/widgets.git",
+            "https://GitHub.com/acme/widgets",
+        ] {
+            XCTAssertTrue(GitHub.Operations.isGitHubRemote(remote), remote)
+        }
+        for remote in [
+            "https://github.com.evil.example/acme/widgets.git",
+            "git@notgithub.com:acme/widgets.git",
+            "https://gitlab.com/github.com/widgets.git",
+            "ssh://git@gitlab.com/github.com.git",
+        ] {
+            XCTAssertFalse(GitHub.Operations.isGitHubRemote(remote), remote)
+        }
+    }
+
+    /// A credential in an HTTPS remote is the user's token; it must not ride into a
+    /// browser URL, where it lands in history and in whatever the page is shared to.
+    func testBrowserURLDropsCredentials() {
+        XCTAssertEqual(
+            GitHub.Operations.browserURL(from: "https://user:ghp_secret@github.com/acme/widgets.git")?.absoluteString,
+            "https://github.com/acme/widgets"
+        )
+        XCTAssertEqual(
+            GitHub.Operations.browserURL(from: "git@github.com:acme/widgets.git")?.absoluteString,
+            "https://github.com/acme/widgets"
+        )
+    }
+
     // MARK: - The button's gate
 
     /// Near-tautological on its own; it is here to name the input in a place a reader edits.
