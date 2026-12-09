@@ -11,7 +11,6 @@ APP_NAME="Atelier"
 BUILD_DIR="build/debug/derived"
 APP_PATH="$BUILD_DIR/Build/Products/Debug/$APP_NAME.app"
 SPM_CACHE="$HOME/Library/Caches/atelier/spm"
-BRANCH=$(git branch --show-current 2>/dev/null || echo "unknown")
 GHOSTTY_RESOURCES="ghostty/zig-out/share"
 
 ensure_ghostty_resources() {
@@ -71,8 +70,7 @@ case "${1:-build}" in
     xcodegen generate
     xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
       -derivedDataPath "$BUILD_DIR" -clonedSourcePackagesDirPath "$SPM_CACHE" \
-      -skipPackagePluginValidation \
-      CURRENT_PROJECT_VERSION="$BRANCH" build
+      -skipPackagePluginValidation build
     ;;
   run)
     shift 2>/dev/null || true
@@ -90,8 +88,7 @@ case "${1:-build}" in
     echo "==> Building and running Atelier..."
     xcodegen generate
     xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
-      -derivedDataPath "$BUILD_DIR" -clonedSourcePackagesDirPath "$SPM_CACHE" \
-      CURRENT_PROJECT_VERSION="$BRANCH" build
+      -derivedDataPath "$BUILD_DIR" -clonedSourcePackagesDirPath "$SPM_CACHE" build
     pkill -xf ".*/Contents/MacOS/$APP_NAME" 2>/dev/null || true
     sleep 0.5
     if [ -n "${1:-}" ]; then
@@ -108,8 +105,7 @@ case "${1:-build}" in
     xcodegen generate
     xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
       -derivedDataPath "$BUILD_DIR" -clonedSourcePackagesDirPath "$SPM_CACHE" \
-      -skipPackagePluginValidation \
-      CURRENT_PROJECT_VERSION="$BRANCH" build
+      -skipPackagePluginValidation build
     pkill -xf ".*/Contents/MacOS/$APP_NAME" 2>/dev/null || true
     sleep 0.5
     if [ -n "${1:-}" ]; then
