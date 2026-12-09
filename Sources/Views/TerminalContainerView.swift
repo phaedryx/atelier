@@ -992,6 +992,14 @@ struct TerminalContainerView: View {
             .onReceive(NotificationCenter.default.publisher(for: .focusAgent)) { _ in
                 guard isActive else { return }
                 model.activeTab = .agent
+                // Claimed here, not left to the surface view: it takes the
+                // keyboard only on attach, and when Agent is already the
+                // active tab nothing attaches.
+                DispatchQueue.main.async {
+                    guard let view = surfaceCache.existingSurface(for: claudeID),
+                          let window = view.window else { return }
+                    window.makeFirstResponder(view)
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .runStoredPrompt)) { note in
                 guard isActive else { return }
@@ -2534,7 +2542,8 @@ private struct TerminalSurfaceView: NSViewRepresentable {
             environmentVars: environmentVars
         )
 
-        if terminalView.superview !== container {
+        let isAttaching = terminalView.superview !== container
+        if isAttaching {
             terminalView.removeFromSuperview()
             container.subviews.forEach { $0.removeFromSuperview() }
             container.addSubview(terminalView)
@@ -2555,11 +2564,37 @@ private struct TerminalSurfaceView: NSViewRepresentable {
             terminalView.notifySizeChanged(size)
         }
 
-        if isFocused {
+        // Only on attach. `updateNSView` also runs on every geometry change and
+        // every surface-cache publish — a respawn in any workstream, a retry, a
+        // verification start — and claiming on each of those pulled the
+        // keyboard out of the palette or a rename field into the agent's input.
+        // An explicit ask (⌘↩, a sidebar click) goes through `.focusAgent`.
+        if isAttaching {
+            let isFocused = isFocused
             DispatchQueue.main.async {
-                terminalView.window?.makeFirstResponder(terminalView)
+                guard let window = terminalView.window else { return }
+                let responderIsFieldEditor = (window.firstResponder as? NSTextView)?.isFieldEditor == true
+                guard TerminalFocusPolicy.shouldClaimFocus(
+                    isAttaching: isAttaching,
+                    isFocused: isFocused,
+                    responderIsFieldEditor: responderIsFieldEditor
+                ) else { return }
+                window.makeFirstResponder(terminalView)
             }
         }
+    }
+}
+
+/// When a terminal surface's view takes the keyboard without being asked.
+///
+/// `isFocused` is a request, not a state: every call site passes `true`, so
+/// there is no false→true edge to react to and none is tracked. What is left is
+/// the attach — the surface moving into this view's container, which is a tab
+/// or workstream switch, or a respawn on screen — and even that yields to a
+/// field editor, because a text field with the keyboard is the user typing.
+enum TerminalFocusPolicy {
+    static func shouldClaimFocus(isAttaching: Bool, isFocused: Bool, responderIsFieldEditor: Bool) -> Bool {
+        isAttaching && isFocused && !responderIsFieldEditor
     }
 }
 

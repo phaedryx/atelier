@@ -7,6 +7,17 @@ keyboard shortcut tables that have to be reconciled by hand.
 - **Projects/workstreams** stored in UserDefaults (`atelier.projects`), accessed via `ProjectStore`. Wrapped in `ProjectList: ObservableObject` for reference-type semantics.
 - **Settings** use `@AppStorage` (UserDefaults), keyed as `atelier.*`
 - **Terminal surfaces** cached in `TerminalSurfaceCache` (keyed by UUID)
+- **A terminal surface takes the keyboard on attach and nowhere else**
+  (`TerminalFocusPolicy`). `TerminalSurfaceView.updateNSView` runs on every
+  geometry change and every `surfaceCache` publish — a respawn in *any*
+  workstream, a retry, a verification start — and it used to call
+  `makeFirstResponder` on each, so typing in the palette or a sidebar rename
+  jumped into Claude's input. Attach (the surface moving into a new container: a
+  tab or workstream switch, or an on-screen respawn) still claims, but yields to
+  an active field editor. `isFocused` is hardcoded `true` at every call site, so
+  there is no false→true edge and none is tracked. An explicit ask — ⌘↩, a
+  sidebar row click — goes through `.focusAgent`, whose receiver claims the
+  agent surface itself, because with Agent already active nothing attaches.
 - **`TerminalView.workstreamID` is a *surface* id**, and only the Coding Agent tab's is also a
   workstream id — every other surface is `derivedUUID(from: workstreamID, salt:)`.
   `.terminalTitleChanged` posts that field and its receiver keys tab titles by surface id, so the
