@@ -200,7 +200,17 @@ Excalidraw behaviours above:
   id that appears nowhere else on the board — the digest lying, which is the one thing this feature
   is organized around not doing. Clearing the binding is Excalidraw's own semantics (the arrow
   survives, unattached) and needs no digest change: an unbound arrow already renders as its
-  position rather than as an endpoint pair.
+  position rather than as an endpoint pair. **It runs the other way too:** a deleted *arrow* is
+  struck from the `boundElements` of the boxes it joined. Excalidraw's `restore` heals that on the
+  next mount (measured), so the stale id lived only on disk and in memory until a reload, but that
+  is no bound on how long the file says something false.
+- **A bound arrow refuses `at`.** Its position is `edgePoints`' answer, and `reflowArrowsTouching`
+  redraws arrows bound *to* what moved, never the moved arrow itself. `at` used to move the arrow's
+  `x`/`y` and nothing else, leaving the digest reporting `n1 → n2` with the arrow drawn elsewhere.
+  Snapping it back would answer `ok` for a move that did not happen, so the page refuses instead
+  (either binding is enough) and names the two routes that work: move an endpoint, or delete and
+  re-add. Recolouring a bound arrow is unaffected. The page refuses it rather than Swift because
+  `Live` does not carry bindings. Harness section 14.
 
 **The host is created eagerly by `WorkspaceActions`, not by a view.** The Whiteboard tab renders
 only while the user is looking at that workstream, so relying on `ensureSingleton` to make a view
