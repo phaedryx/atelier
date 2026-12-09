@@ -684,8 +684,11 @@ ports:
 `assigned` port starts from `Port.Allocator.port(for:salt:)` — the same DJB2 hash that produces
 `ATELIER_PORT`, salted with the variable's name — then walks forward past anything already
 claimed in this pass or already bound. Deterministic-first matters: a port that changed every
-run would break bookmarks, OAuth redirect URIs, and CORS allowlists. The probe only covers the
-common case; nothing can close the window between checking a port and a child binding it. A
+run would break bookmarks, OAuth redirect URIs, and CORS allowlists. The probe binds the
+wildcard address of **both** families, because IPv4 and IPv6 are separate port namespaces: an
+IPv4-only probe read a `[::1]`-only listener — Node 17+ binding `localhost`, so Vite — as free.
+The probe only covers the common case; nothing can close the window between checking a port and
+a child binding it. A
 `fixed` port is that number everywhere, for values registered off the machine.
 
 At most one entry may set `browser: true`; that port is what the embedded browser opens, and it

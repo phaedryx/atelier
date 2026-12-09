@@ -99,6 +99,62 @@ final class PortAllocatorTests: XCTestCase {
 
         XCTAssertFalse(Port.Allocator.isPortFree(listener.port))
     }
+
+    /// Node 17+ resolves `localhost` to `::1` first, so a Vite dev server binds
+    /// IPv6 loopback only. An IPv4-only probe read that port as free and
+    /// handed it to a second worktree, whose server then failed to bind.
+    func testProbeReportsAnIPv6LoopbackListenerAsTaken() throws {
+        let listener = try XCTUnwrap(TestIPv6LoopbackListener())
+        defer { listener.close() }
+
+        XCTAssertFalse(Port.Allocator.isPortFree(listener.port))
+    }
+}
+
+/// A listener on `[::1]` alone, the shape Node 17+ gives `localhost`.
+private final class TestIPv6LoopbackListener {
+    let port: Int
+    private let descriptor: Int32
+
+    init?() {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+
+        var address = sockaddr_in6()
+        address.sin6_family = sa_family_t(AF_INET6)
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_port = 0
+        address.sin6_addr = in6addr_loopback
+
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        guard bound == 0, listen(fd, 1) == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+
+        var assigned = sockaddr_in6()
+        var length = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        let named = withUnsafeMutablePointer(to: &assigned) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &length)
+            }
+        }
+        guard named == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+
+        descriptor = fd
+        port = Int(UInt16(bigEndian: assigned.sin6_port))
+    }
+
+    func close() {
+        Darwin.close(descriptor)
+    }
 }
 
 /// A real listening socket, so the probe is tested against the thing it claims

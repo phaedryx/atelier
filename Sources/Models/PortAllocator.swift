@@ -57,14 +57,26 @@ extension Port {
             return start
         }
 
-        /// Whether a TCP port can be bound right now.
+        /// Whether a TCP port can be bound right now, on IPv4 **and** IPv6.
         ///
-        /// Binds to INADDR_ANY without SO_REUSEADDR, so a listener on either the
-        /// wildcard address or loopback alone reads as taken. This is a snapshot:
-        /// the port can be claimed between this check and the child binding it.
-        /// Nothing here can close that window — the point is to avoid the common
-        /// case of a port already in use, not to reserve it.
+        /// Binds to the wildcard address of each family without SO_REUSEADDR,
+        /// so a listener on either the wildcard or a loopback address of that
+        /// family reads as taken. Both families, because they are separate
+        /// namespaces: an IPv4 bind succeeds beside a listener on `[::1]` alone
+        /// (measured), and that is exactly how Node 17+ binds `localhost` — a
+        /// Vite server read as free and was handed to a second worktree. The
+        /// IPv6 probe sets `IPV6_V6ONLY` so it asks only about IPv6; IPv4 is
+        /// the first probe's question.
+        ///
+        /// This is a snapshot: the port can be claimed between this check and
+        /// the child binding it. Nothing here can close that window — the
+        /// point is to avoid the common case of a port already in use, not to
+        /// reserve it.
         static func isPortFree(_ port: Int) -> Bool {
+            canBindIPv4(port) && canBindIPv6(port)
+        }
+
+        private static func canBindIPv4(_ port: Int) -> Bool {
             let descriptor = socket(AF_INET, SOCK_STREAM, 0)
             guard descriptor >= 0 else { return false }
             defer { close(descriptor) }
@@ -77,6 +89,30 @@ extension Port {
             let bound = withUnsafePointer(to: &address) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
                     bind(descriptor, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            return bound == 0
+        }
+
+        private static func canBindIPv6(_ port: Int) -> Bool {
+            let descriptor = socket(AF_INET6, SOCK_STREAM, 0)
+            // A host with IPv6 disabled cannot have an IPv6 listener either, so
+            // there is nothing on this side to collide with.
+            guard descriptor >= 0 else { return true }
+            defer { close(descriptor) }
+
+            var v6Only: Int32 = 1
+            setsockopt(descriptor, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, socklen_t(MemoryLayout<Int32>.size))
+
+            var address = sockaddr_in6()
+            address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            address.sin6_family = sa_family_t(AF_INET6)
+            address.sin6_port = in_port_t(UInt16(port).bigEndian)
+            address.sin6_addr = in6addr_any
+
+            let bound = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                    bind(descriptor, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in6>.size))
                 }
             }
             return bound == 0
