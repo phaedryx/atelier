@@ -305,6 +305,9 @@ const writtenAssets = new Set()
 
 const save = () => {
   if (!api) return
+  // Nothing is pending once a save runs, however it was reached. This is what
+  // lets `__whiteboardFlush` tell a pending save from a timer that already fired.
+  saveTimer = null
   const rev = ++revision
   // Whatever brought us here, this is now what is on disk. At a debounce fire
   // scheduleSave has already recorded it; this is for `saveNow()`, which is
@@ -359,6 +362,27 @@ const save = () => {
   // settling. Kept apart, the worst an export can do is leave the render stale —
   // which is a state the digest already reports in words.
   renderPng(rev)
+}
+
+// Saves now whatever the debounce is still holding. Called by Whiteboard.Host
+// when the app quits: without it the last 800ms of a user's drawing never
+// reached disk.
+//
+// Synchronous on purpose. `save()` posts the scene before it returns, and Swift
+// waits for this call's reply on the same connection, so the scene is already
+// with the bridge when the reply arrives. The render is NOT waited for. A
+// moment-old picture is a state the digest already reports, and quitting must
+// not wait on an export that has a documented way of never settling.
+//
+// Two triggers: a debounce still pending, or a scene that differs from the last
+// save because onChange never fired for it. The second is the case `saveNow`'s
+// comment worries about for an occluded window.
+window.__whiteboardFlush = () => {
+  if (!api) return false
+  if (!saveTimer && saveSignature() === savedSignature) return false
+  if (saveTimer) clearTimeout(saveTimer)
+  save()
+  return true
 }
 
 // The saved scene reaches Excalidraw as `initialData`, which is the prop it is

@@ -86,6 +86,78 @@ final class WhiteboardHostRecoveryTests: XCTestCase {
         )
     }
 
+    /// What quitting does to an edit made in the last 800ms: the page debounces
+    /// saves, so without a flush that edit never reaches disk.
+    func test_flushPersistsAnEditStillInsideTheSaveDebounce() async throws {
+        _ = try await host.liveState()
+        _ = try await host.apply(box("seed", y: 0))
+        await waitForDisk(containing: "seed")
+
+        // A user-shaped edit: through Excalidraw's own updateScene, so it reaches
+        // disk only by the debounced onChange save, the way a stroke does.
+        _ = try await host.webView.callAsyncJavaScript(
+            """
+            const api = window.__whiteboardDebug.api()
+            const els = api.getSceneElements()
+            const clone = { ...els[0], id: "late", x: 500, y: 500,
+                            version: (els[0].version || 1) + 1, versionNonce: 13579 }
+            api.updateScene({ elements: [...els, clone] })
+            return null
+            """,
+            contentWorld: .page
+        )
+        // The window this exists for: the edit is in the page and not on disk.
+        XCTAssertFalse(
+            Whiteboard.Store.loadScene(for: workstreamID)?.contains("\"late\"") == true,
+            "the edit reached disk before the flush, so this test proves nothing"
+        )
+
+        await host.flush()
+
+        // No waiting: when `flush` returns, the save has been handled.
+        XCTAssertTrue(
+            Whiteboard.Store.loadScene(for: workstreamID)?.contains("\"late\"") == true,
+            "the flushed edit is not on disk"
+        )
+    }
+
+    /// The entry quitting calls: every board the cache holds, under one deadline.
+    func test_theCacheFlushesEveryBoardItHolds() async throws {
+        let cache = TerminalSurfaceCache()
+        cache.terminalApp = { nil }
+        XCTAssertFalse(cache.hasWhiteboardHosts)
+        let cached = cache.whiteboardHost(for: workstreamID)
+        defer { cache.removeWhiteboardHost(for: workstreamID) }
+        XCTAssertTrue(cache.hasWhiteboardHosts)
+
+        _ = try await cached.liveState()
+        _ = try await cached.webView.callAsyncJavaScript(
+            """
+            const api = window.__whiteboardDebug.api()
+            api.updateScene({ elements: [{ type: "rectangle", id: "late", x: 0, y: 0,
+              width: 50, height: 50, version: 2, versionNonce: 24680, isDeleted: false,
+              angle: 0, strokeColor: "#1e1e1e", backgroundColor: "transparent",
+              fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1,
+              opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 1,
+              boundElements: [], updated: 1, link: null, locked: false }] })
+            return null
+            """,
+            contentWorld: .page
+        )
+
+        XCTAssertFalse(
+            Whiteboard.Store.loadScene(for: workstreamID)?.contains("\"late\"") == true,
+            "the edit reached disk before the flush, so this test proves nothing"
+        )
+        let started = Date()
+        await cache.flushWhiteboards()
+        XCTAssertLessThan(Date().timeIntervalSince(started), Whiteboard.Host.flushTimeout + 0.5)
+        XCTAssertTrue(
+            Whiteboard.Store.loadScene(for: workstreamID)?.contains("\"late\"") == true,
+            "the cache's flush did not reach the board"
+        )
+    }
+
     func test_theMainFrameCannotBeNavigatedAwayFromTheBoard() async throws {
         _ = try await host.liveState()
         // Another page of the same bundle, on the same scheme — the case a URL

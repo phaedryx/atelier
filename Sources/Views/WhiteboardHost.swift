@@ -440,6 +440,21 @@ extension Whiteboard {
             return try await body()
         }
 
+        /// How long quitting waits for one board to hand over its pending save.
+        static let flushTimeout: TimeInterval = 1
+
+        /// Saves now whatever the page's 800ms debounce is still holding.
+        ///
+        /// Called on quit. The page saves a user's edits on a debounce, so
+        /// without this the last ~800ms of drawing never reached disk. Never
+        /// throws and never waits for readiness: a page that is not mounted
+        /// has nothing pending, and quitting must not stall on a board. The
+        /// page's `save` message is posted before the call's reply, over the
+        /// same connection, so once this returns the bridge has the scene.
+        func flush() async {
+            _ = try? await callJS("return JSON.stringify(window.__whiteboardFlush ? window.__whiteboardFlush() : false)")
+        }
+
         /// Blocks until the page reports itself mounted, or gives up.
         ///
         /// **Both callers reach this before they have posted anything**, so it

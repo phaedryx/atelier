@@ -233,6 +233,16 @@ forever. The same guard pins the main frame to `whiteboard.html` by scheme, host
 because every page of the bundle shares `atelier-resource://monaco/`, and `location.href` to
 `index.html` used to swap the board for the code editor.
 
+**Quitting flushes every board first.** The page saves a user's edits on an 800ms debounce, and
+nothing used to flush it on quit, so the last stroke before ⌘Q never reached disk.
+`applicationShouldTerminate` now answers `.terminateLater` whenever a board exists. It replies once
+`TerminalSurfaceCache.flushWhiteboards` has called each page's `__whiteboardFlush`, which posts the
+scene synchronously before its call returns. The wait is bounded by `Host.flushTimeout` (1s) **by
+racing a sleep, not by cancelling**: a page call cannot be cancelled, so a task group would wait out
+a wedged page however it was cancelled. The render is deliberately not awaited. With no board open,
+quit is `.terminateNow` exactly as before. The flush also saves a scene that differs from the last
+save even with no timer pending, which covers the occluded-window case where onChange never fired.
+
 **Building the host and opening the tab are two acts, and the order between them is
 load-bearing.** The host is built before the write, because the offscreen page is what applies it;
 the tab is opened only once `Host.apply` has returned. They were one act, in `whiteboardTarget`,
