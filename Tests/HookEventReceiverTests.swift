@@ -290,12 +290,12 @@ final class HookEventReceiverTests: XCTestCase {
     /// POSTs an envelope the receiver is meant to *ignore*, and fails if anything
     /// comes out of it. An event the mapper drops has no arrival to wait for, so
     /// this waits out a window instead of one.
-    private func postExpectingNothing(_ envelope: [String: Any]) throws {
+    private func postExpectingNothing(_ envelope: [String: Any], headers: [String: String] = [:]) throws {
         let quiet = expectation(description: "no hook event routed")
         quiet.isInverted = true
         receiver.onEvent = { _, _ in quiet.fulfill() }
 
-        let fd = try sendEnvelope(envelope, timeout: 10)
+        let fd = try sendEnvelope(envelope, timeout: 10, headers: headers)
         defer { close(fd) }
         wait(for: [quiet], timeout: 1)
     }
@@ -303,7 +303,12 @@ final class HookEventReceiverTests: XCTestCase {
     /// Opens a socket to the listener and writes one envelope to it. Returns the
     /// descriptor so the caller can hold the connection open until it has
     /// finished waiting — closing it here would race the receiver's read.
-    private func sendEnvelope(_ envelope: [String: Any], timeout: TimeInterval, target: String = "/hook") throws -> Int32 {
+    private func sendEnvelope(
+        _ envelope: [String: Any],
+        timeout: TimeInterval,
+        target: String = "/hook",
+        headers: [String: String] = [:]
+    ) throws -> Int32 {
         receiver.start()
 
         // Ask the listener for its port rather than reading hook-port: the file
@@ -319,7 +324,8 @@ final class HookEventReceiverTests: XCTestCase {
         let resolved = try XCTUnwrap(port, "hook receiver did not bind a port")
 
         let body = try JSONSerialization.data(withJSONObject: envelope)
-        let head = "POST \(target) HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n"
+        let extra = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
+        let head = "POST \(target) HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\(extra)Content-Length: \(body.count)\r\n\r\n"
         var request = Data(head.utf8)
         request.append(body)
 
@@ -781,6 +787,27 @@ final class HookEventReceiverTests: XCTestCase {
             "notification_type": "auth_success",
             "message": "Permission granted to your account",
         ]))
+    }
+
+    // MARK: - Who may post
+
+    /// A web page can reach a loopback port: a `fetch` or a form POST is a
+    /// "simple request" the browser sends without asking, so any page open in
+    /// any browser could forge an agent's state. Browsers always say where such
+    /// a request came from, and nothing that legitimately posts here — curl
+    /// from `atelier-hook` — sends an `Origin`.
+    func test_aRequestFromAWebPage_isRefused() throws {
+        try postExpectingNothing(
+            hookEnvelope(["hook_event_name": "Stop"]),
+            headers: ["Origin": "https://example.com"]
+        )
+    }
+
+    func test_aRequestFromAWebPage_isRefusedWhateverTheHeadersCase() throws {
+        try postExpectingNothing(
+            hookEnvelope(["hook_event_name": "Stop"]),
+            headers: ["origin": "null"]
+        )
     }
 
     // MARK: - Channel liveness ping

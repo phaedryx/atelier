@@ -411,12 +411,19 @@ final class HookEventReceiver: @unchecked Sendable {
     }
 
     private func parseContentLength(from headerData: Data) -> Int? {
-        guard let headerString = String(data: headerData, encoding: .utf8)?.lowercased() else { return nil }
-        for line in headerString.components(separatedBy: "\r\n") {
-            if line.hasPrefix("content-length:") {
-                let value = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
-                return Int(value)
-            }
+        headerValue(named: "content-length", in: headerData).flatMap { Int($0) }
+    }
+
+    /// The value of the first header called `name` (lowercase), matched
+    /// case-insensitively, or nil when the request has none. The request line
+    /// is skipped: it has no colon-separated name of its own to match.
+    private func headerValue(named name: String, in headerData: Data) -> String? {
+        guard let headerString = String(data: headerData, encoding: .utf8) else { return nil }
+        for line in headerString.components(separatedBy: "\r\n").dropFirst() {
+            guard let colon = line.firstIndex(of: ":"),
+                  line[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == name
+            else { continue }
+            return line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         return nil
     }
@@ -434,6 +441,20 @@ final class HookEventReceiver: @unchecked Sendable {
         // Extract JSON body after \r\n\r\n
         guard let headerEnd = findHeaderEnd(in: data) else {
             sendResponse(on: connection, status: "400 Bad Request", body: "{\"error\":\"no headers\"}")
+            done()
+            return
+        }
+
+        // Refused before anything is parsed, on every route. A web page can
+        // reach a loopback port — a `fetch` or form POST is a "simple request"
+        // the browser sends without a preflight — so without this any page in
+        // any browser could forge an agent's state or answer a permission
+        // prompt. Browsers always attach `Origin` to such a request, and
+        // nothing that legitimately posts here does: `atelier-hook`,
+        // `atelier-statusline` and `HookChannelProbe` all go through curl.
+        if headerValue(named: "origin", in: data[..<headerEnd]) != nil {
+            logger.warning("Refusing a hook request that carries an Origin header")
+            sendResponse(on: connection, status: "403 Forbidden", body: "{\"error\":\"forbidden\"}")
             done()
             return
         }

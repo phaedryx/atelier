@@ -186,6 +186,13 @@ until someone answers. `AgentStatusLabel` also exists because the row and the ro
 already drifted: the row grew a permission state and a live-session-aware idle that the cards
 never learned.
 
+**A request carrying `Origin` is refused, on every route.** The listener is loopback-only, but
+a web page can reach loopback: a `fetch` or form POST is a "simple request" a browser sends
+without a preflight, so any open page could forge an agent's state or answer a held permission
+prompt. Browsers always attach `Origin` to such a request; nothing that legitimately posts here
+does, since `atelier-hook`, `atelier-statusline` and `HookChannelProbe` all post with curl. This
+does nothing about another *local process*, which can omit the header.
+
 ### System prompts
 
 The Coding Agent receives additional system prompts via `--append-system-prompt` based on
