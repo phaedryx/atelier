@@ -12,10 +12,14 @@ final class AtelierHookScriptTests: XCTestCase {
     private var captured: URL!
 
     private var script: String {
+        bundledScript("atelier-hook")
+    }
+
+    private func bundledScript(_ name: String) -> String {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Resources/Scripts/atelier-hook")
+            .appendingPathComponent("Resources/Scripts/\(name)")
             .path
     }
 
@@ -52,8 +56,10 @@ final class AtelierHookScriptTests: XCTestCase {
     private func run(
         _ arguments: [String],
         environment extra: [String: String],
-        input: Data = Data(#"{"hook_event_name":"stop","cursor_version":"2026.10.19"}"#.utf8)
+        input: Data = Data(#"{"hook_event_name":"stop","cursor_version":"2026.10.19"}"#.utf8),
+        script: String? = nil
     ) throws -> [String: Any]? {
+        let script = script ?? self.script
         var environment = [
             "HOME": home.path,
             "PATH": "\(bin.path):/usr/bin:/bin",
@@ -148,5 +154,23 @@ final class AtelierHookScriptTests: XCTestCase {
 
         let args = try curlArguments()
         XCTAssertFalse(args.contains { $0.hasPrefix("X-Atelier-Hook-Token") }, args.joined(separator: " "))
+    }
+
+    /// The status line posts to the same listener, so it carries the same
+    /// token — or `HookEventReceiver.requiresToken` could never be turned on
+    /// without silently cutting off the context meter's preferred channel.
+    func test_theStatusLine_sendsTheTokenToo() throws {
+        let tokenFile = home.appendingPathComponent("Library/Caches/atelier/hook-token")
+        try "abc123\n".write(to: tokenFile, atomically: true, encoding: .utf8)
+
+        _ = try? run(
+            [],
+            environment: ["ATELIER_SURFACE_ID": "S"],
+            input: Data(#"{"context_window":{}}"#.utf8),
+            script: bundledScript("atelier-statusline")
+        )
+
+        let args = try curlArguments()
+        XCTAssertTrue(args.contains("X-Atelier-Hook-Token: abc123"), args.joined(separator: " "))
     }
 }
