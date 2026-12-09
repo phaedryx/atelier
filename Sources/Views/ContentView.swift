@@ -651,7 +651,10 @@ struct ContentView: View {
                 guard let info = notification.userInfo,
                       let workstreamID = info["workstreamID"] as? UUID,
                       let worktreePath = info["worktreePath"] as? String,
-                      let found = attachWorktreePath(worktreePath, to: workstreamID) else { return }
+                      let found = attachWorktreePath(
+                          worktreePath, to: workstreamID,
+                          branchPreexisted: info["branchIsPreexisting"] as? Bool
+                      ) else { return }
                 logger.warning("[Atelier] workstreamWorktreeReady: updated \(workstreamID, privacy: .public) with path \(worktreePath, privacy: .public)")
                 // Adoption posts this notification too, so that a consumer
                 // cannot tell an adopted workstream from a created one — and
@@ -757,7 +760,8 @@ struct ContentView: View {
     @discardableResult
     private func attachWorktreePath(
         _ worktreePath: String,
-        to workstreamID: UUID
+        to workstreamID: UUID,
+        branchPreexisted: Bool? = nil
     ) -> (project: Int, workstream: Int)? {
         guard let pi = projects.firstIndex(where: { project in
             project.workstreams.contains { $0.id == workstreamID }
@@ -766,6 +770,11 @@ struct ContentView: View {
         else { return nil }
 
         projects[pi].workstreams[wi].worktreePath = worktreePath
+        // Only ever set, never cleared: an adopted row already carries `true`
+        // from `.workstreamCreated`, and a repair caller knows nothing either way.
+        if let branchPreexisted {
+            projects[pi].workstreams[wi].branchPreexisted = branchPreexisted
+        }
         ProjectStore.save(projects)
         appEnvironment.refreshPathValidity(projects: projects)
         // So hook events for this workstream can resolve to its UUID.

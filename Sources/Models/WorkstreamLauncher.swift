@@ -412,12 +412,22 @@ extension Workstream {
 
             let checkout = target.checkout
             let projectName = target.projectName
-            let worktreePath = await withCheckedContinuation { continuation in
+            let branch = switch source {
+            case .newBranch: name
+            case let .existingRemoteBranch(branch): branch
+            }
+            let (worktreePath, branchPreexisted) = await withCheckedContinuation { continuation in
                 // Off the main thread for the same reason `ProjectSidebar` does
                 // it: `createWorktree` checks out a whole tree, and it runs under
                 // `ProcessRunner.Timeout.userCommand` rather than a short one.
                 DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(returning: createWorktree(source, checkout, projectName, name))
+                    // Before the worktree is added, which creates the branch when
+                    // it did not exist. Asked here rather than inside the
+                    // creator so the record does not depend on which of the two
+                    // operations ran: either can land on a local branch the user
+                    // already had, and purge must not delete that one.
+                    let preexisted = Git.Operations.localBranchExists(branch, at: checkout)
+                    continuation.resume(returning: (createWorktree(source, checkout, projectName, name), preexisted))
                 }
             }
 
@@ -438,10 +448,16 @@ extension Workstream {
             // `Initialization.Runner`. It is also what makes the workstream
             // renderable, since `renderableWorkstreamID` requires a usable path
             // — which is why `beforeReady` runs above it and not below.
+            var readyInfo: [String: Any] = ["workstreamID": workstream.id, "worktreePath": worktreePath]
+            // Absent when the probe could not answer, which `ContentView` records
+            // as nil — the pre-existing behaviour, purge deleting the branch.
+            if let branchPreexisted {
+                readyInfo["branchIsPreexisting"] = branchPreexisted
+            }
             NotificationCenter.default.post(
                 name: .workstreamWorktreeReady,
                 object: nil,
-                userInfo: ["workstreamID": workstream.id, "worktreePath": worktreePath]
+                userInfo: readyInfo
             )
             logger.warning("[Atelier] Launcher: \(name, privacy: .public) ready at \(worktreePath, privacy: .public)")
 
@@ -489,7 +505,9 @@ extension Workstream {
             let retired = projectList?.items.first { $0.id == projectID }?.retiredSlots
             let slot = retired?[Workstream.Slot.key(for: worktreePath)]
                 ?? allocateSlot(projectID: projectID, fallback: nil)
-            let workstream = Workstream(name: name, worktreePath: nil, slot: slot)
+            var workstream = Workstream(name: name, worktreePath: nil, slot: slot)
+            // The tree was the user's, and so is the branch it is on.
+            workstream.branchPreexisted = true
             logger.warning("[Atelier] Launcher: adopting \(name, privacy: .public) at \(worktreePath, privacy: .public)")
 
             NotificationCenter.default.post(

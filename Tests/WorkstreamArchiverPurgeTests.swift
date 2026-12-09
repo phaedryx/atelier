@@ -189,6 +189,20 @@ final class WorkstreamArchiverPurgeTests: XCTestCase {
         XCTAssertTrue(orphanWarning.contains("possibly unpushed"), "warning was: \(orphanWarning)")
     }
 
+    /// Purge `branch -D`s the workstream's branch. That is cleanup for a branch
+    /// Atelier cut, and data loss for one it merely checked out — a local
+    /// branch the requested name happened to match, or an adopted worktree's.
+    func testPurgeDeletesOnlyABranchAtelierCreated() {
+        var created = Workstream(name: "fresh")
+        XCTAssertTrue(Workstream.Archiver.purgeDeletesBranch(of: created))
+        created.branchPreexisted = false
+        XCTAssertTrue(Workstream.Archiver.purgeDeletesBranch(of: created))
+
+        var adopted = Workstream(name: "theirs")
+        adopted.branchPreexisted = true
+        XCTAssertFalse(Workstream.Archiver.purgeDeletesBranch(of: adopted))
+    }
+
     private func makeNonRepositoryDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

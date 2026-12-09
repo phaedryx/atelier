@@ -22,6 +22,15 @@ that lives only as `origin/<name>` **succeeds** and produces a worktree named fo
 while holding the base branch's code — and its `-b`-less fallback only rescues a *local* branch
 of the name.
 
+**Purge deletes only a branch Atelier cut.** That fallback, and adoption, land on a branch the
+user already had, and purge used to `branch -D` whatever branch the worktree was on.
+`Workstream.branchPreexisted` records it — `Launcher.launch` asks
+`Git.Operations.localBranchExists` before either worktree operation runs, `adopt` sets it
+outright — and `Archiver.purgeDeletesBranch` keeps a pre-existing branch. The fallback itself is
+unchanged. Unrecorded (`nil`, every workstream saved before the field) reads as Atelier's, which
+is how those were always purged. The orphan purge still deletes the branch: no workstream exists
+to have recorded anything.
+
 `createWorktreeTrackingRemote` fetches the branch, then `worktree add --track -b <branch> <dir>
 origin/<branch>`. **In the `.bare` container layout the `-b` always fails and the fallback is the
 ordinary path**, which is the non-obvious part: `git clone --bare` writes every branch into

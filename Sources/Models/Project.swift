@@ -32,6 +32,17 @@ struct Workstream: Identifiable, Hashable, Codable {
     /// color, a hand edit) decodes fine and reads back as no group, costing the
     /// color rather than the workstream.
     private var groupName: String?
+    /// True when the branch this workstream is on existed before Atelier made the
+    /// workstream — a requested name that matched a local branch, which
+    /// `createWorktree`'s `-b`-less fallback checks out, or an adopted worktree.
+    /// Purge `branch -D`s only a branch Atelier cut; see
+    /// `Workstream.Archiver.purgeDeletesBranch`.
+    ///
+    /// Optional for the same reason as `shortcutStoryID`, and nil — "not
+    /// recorded" — reads as Atelier's: every workstream saved before this key
+    /// existed was purged that way, and changing who loses a branch on upgrade
+    /// is not this field's business.
+    var branchPreexisted: Bool?
 
     init(name: String, displayName: String? = nil, worktreePath: String? = nil, bypassPermissions: Bool = false, id: UUID = UUID(), lastAccessedAt: Date = Date(), shortcutStoryID: Int? = nil, slot: Int? = nil, group: Group? = nil) {
         self.id = id
@@ -53,6 +64,7 @@ struct Workstream: Identifiable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, displayName, worktreePath, bypassPermissions, lastAccessedAt, shortcutStoryID, slot
+        case branchPreexisted
         case groupName = "group"
     }
 

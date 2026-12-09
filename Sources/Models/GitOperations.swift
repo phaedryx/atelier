@@ -1977,6 +1977,13 @@ extension Git {
             return raw == "HEAD" ? nil : raw
         }
 
+        /// Whether `refs/heads/<name>` exists — or nil when `path` is not a
+        /// repository git could read, which is not the same as "no".
+        static func localBranchExists(_ name: String, at path: String) -> Bool? {
+            guard run(args: ["rev-parse", "--git-dir"], in: path) != nil else { return nil }
+            return run(args: ["rev-parse", "--verify", "--quiet", "refs/heads/\(name)"], in: path) != nil
+        }
+
         /// Delete a local branch by name.
         static func deleteLocalBranch(at path: String, branchName: String) -> Result<Void, Git.Failure> {
             runReporting(args: ["branch", "-D", branchName], in: path).map { _ in () }

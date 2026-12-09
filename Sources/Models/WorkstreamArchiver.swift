@@ -249,6 +249,18 @@ extension Workstream {
             purgeWarning(forWorktreeAt: workstream.worktreePath)
         }
 
+        /// Whether purging `workstream` `branch -D`s the branch it is on.
+        ///
+        /// Only a branch Atelier cut. A requested name that matches a local branch
+        /// checks that branch out (`createWorktree`'s `-b`-less fallback, which is
+        /// kept — see `docs/agents/worktrees.md`), and an adopted worktree brings
+        /// its own; deleting either is deleting the user's branch. Unrecorded
+        /// (`nil`) reads as Atelier's, which is what every workstream saved before
+        /// the field existed was purged as.
+        static func purgeDeletesBranch(of workstream: Workstream) -> Bool {
+            workstream.branchPreexisted != true
+        }
+
         /// The same decision against a bare path.
         ///
         /// Split out so the probe can be handed to a background queue carrying
@@ -403,6 +415,7 @@ extension Workstream {
                 )
                 let standardizedPath = URL(fileURLWithPath: worktreePath ?? projectDir).standardizedFileURL.path
                 let wsName = ws.name
+                let deletesBranch = purgeDeletesBranch(of: ws)
                 // Captured before detach retires it: `dispose` runs afterwards, in
                 // the task below, and must see the slot it is cleaning up after.
                 let slot = ws.slot
@@ -507,10 +520,12 @@ extension Workstream {
                                 ) {
                                     logger.error("[Atelier] purge could not remove the worktree: \(failure.description, privacy: .public)")
                                 }
-                                if let branchName,
-                                   case let .failure(failure) = Git.Operations.deleteLocalBranch(
-                                       at: projectDir, branchName: branchName
-                                   )
+                                if let branchName, !deletesBranch {
+                                    logger.notice("[Atelier] purge kept branch \(branchName, privacy: .public): it existed before this workstream")
+                                } else if let branchName,
+                                          case let .failure(failure) = Git.Operations.deleteLocalBranch(
+                                              at: projectDir, branchName: branchName
+                                          )
                                 {
                                     logger.error("[Atelier] purge could not delete branch \(branchName, privacy: .public): \(failure.description, privacy: .public)")
                                 }
