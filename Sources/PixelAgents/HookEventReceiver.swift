@@ -169,8 +169,12 @@ final class HookEventReceiver: @unchecked Sendable {
         }
     }
 
+    /// Synchronous, because its one caller is `applicationWillTerminate` and
+    /// the process exits as soon as that returns. Queued asynchronously, the
+    /// port file's removal raced the exit and could leave a rendezvous naming a
+    /// port nothing listens on. Must not be called from `queue` itself.
     func stop() {
-        queue.async { [weak self] in
+        queue.sync { [weak self] in
             guard let self else { return }
             wantsListener = false
             // Read before the teardown clears it: the port is what decides
