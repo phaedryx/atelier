@@ -620,7 +620,7 @@ extension IPC.Tool {
                         name: "bypass_permissions",
                         kind: .boolean,
                         isRequired: false,
-                        description: "\"true\" to start the agent with --dangerously-skip-permissions. Omit for \"false\". Any other value is an error."
+                        description: "Omit to give the agent your own workstream's permission mode. \"false\" starts an agent that asks for permissions even if yours does not. \"true\" (--dangerously-skip-permissions) is accepted only when your workstream already runs that way: an agent cannot grant another more than it has. Any other value is an error."
                     ),
                 ]
             )
@@ -662,7 +662,7 @@ extension IPC.Tool {
                         name: "bypass_permissions",
                         kind: .boolean,
                         isRequired: false,
-                        description: "\"true\" to start the agent with --dangerously-skip-permissions. Omit for \"false\". Any other value is an error."
+                        description: "Omit to give the agent your own workstream's permission mode. \"false\" starts an agent that asks for permissions even if yours does not. \"true\" (--dangerously-skip-permissions) is accepted only when your workstream already runs that way: an agent cannot grant another more than it has. Any other value is an error."
                     ),
                 ]
             )
@@ -1617,9 +1617,16 @@ extension IPC {
         /// refusal, because a value that reads like it means something and does
         /// not is worse than no value.
         func boolean(_ name: String) throws -> Bool {
-            guard let given = raw[name] else { return false }
+            try optionalBoolean(name) ?? false
+        }
+
+        /// The same flag, with absent kept apart from `"false"` — for the one
+        /// argument whose default is not false but inherited
+        /// (`bypass_permissions`, see `IPC.Service.permittedBypass`).
+        func optionalBoolean(_ name: String) throws -> Bool? {
+            guard let given = raw[name] else { return nil }
             let value = given.trimmingCharacters(in: .whitespaces)
-            guard !value.isEmpty else { return false }
+            guard !value.isEmpty else { return nil }
             switch value {
             case "true": return true
             case "false": return false

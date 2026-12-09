@@ -627,9 +627,11 @@ extension IPC.Service {
     private func creationPlan(for request: Request) async throws -> CreationPlan {
         let arguments = ToolArguments(request)
         let prompt = arguments.optionalTrimmed("prompt")
-        // Before the project is resolved, so a caller cannot get a worktree
-        // out of a request that was malformed.
-        let bypass = try arguments.boolean("bypass_permissions")
+        // Parsed before the project is resolved, so a caller cannot get a
+        // worktree out of a request that was malformed. The ceiling needs the
+        // target, so it is applied once that is in hand — still before anything
+        // exists on disk.
+        let requestedBypass = try arguments.optionalBoolean("bypass_permissions")
 
         let callerWorkstreamID = callerWorkstreamID(request)
         let target = try await MainActor.run {
@@ -638,6 +640,11 @@ extension IPC.Service {
                 projectDirectory: request.client.projectDirectory
             )
         }
+        let bypass = try Self.permittedBypass(
+            requested: requestedBypass,
+            callerWorkstreamID: callerWorkstreamID,
+            in: target
+        )
 
         let inputs = await MainActor.run { AgentLaunchInputs.read() }
         if prompt?.isEmpty == false, let refusal = inputs.refusal {
@@ -656,6 +663,41 @@ extension IPC.Service {
         in target: Workstream.Launcher.Target
     ) -> Workstream.Group? {
         target.existingWorkstreams.first { $0.id == callerWorkstreamID }?.group
+    }
+
+    /// Whether a workstream an agent creates runs its agent with
+    /// `--dangerously-skip-permissions`. **An agent may narrow its permissions
+    /// and never widen them.**
+    ///
+    /// The flag is persisted on the new `Workstream`, so every respawn of its
+    /// Coding Agent and every `open_agent_tab` in it inherits it — a bypass an
+    /// agent could grant itself here would be a standing grant, not a one-off.
+    /// And Cursor tabs have `plugin-atelier-atelier-ipc:*` allowlisted, so the
+    /// call needs no human to approve it. The ceiling is therefore the
+    /// caller's own workstream: omitted inherits it, `false` narrows, and
+    /// `true` is refused unless the caller already has it.
+    ///
+    /// A caller with no workstream in this project — an agent Atelier did not
+    /// launch — has no level Atelier knows, so its ceiling is `false`. Not the
+    /// `atelier.bypassPermissions` default: that is the user's choice for the
+    /// workstreams *they* create with `+`, and reading it here would let any
+    /// process that can reach the socket spawn a bypassing agent.
+    nonisolated static func permittedBypass(
+        requested: Bool?,
+        callerWorkstreamID: UUID?,
+        in target: Workstream.Launcher.Target
+    ) throws -> Bool {
+        let ceiling = target.existingWorkstreams.first { $0.id == callerWorkstreamID }?.bypassPermissions ?? false
+        guard let requested else { return ceiling }
+        if requested, !ceiling {
+            throw ToolError.invalidArgument(
+                name: "bypass_permissions",
+                reason: "an agent cannot start another with more permissions than its own workstream has. "
+                    + "Omit it to inherit your workstream's setting, or pass \"false\" to start one that asks; "
+                    + "the user can turn bypass on for a workstream themselves."
+            )
+        }
+        return requested
     }
 
     /// The half of a creation that does not care why it was asked for:

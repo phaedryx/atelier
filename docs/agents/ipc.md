@@ -412,6 +412,27 @@ naming:
   the project, then the agent preconditions, **then** the fetch, so a caller that could never have
   succeeded spends no Shortcut round trip learning it.
 
+**An agent may narrow permissions and never widen them** (`IPC.Service.permittedBypass`).
+Both create tools take `bypass_permissions`, and it used to be read straight off the request:
+any agent could start a workstream whose agent ran with `--dangerously-skip-permissions`. That
+is not a one-off grant — the flag is persisted on the `Workstream`, so every respawn of its
+Coding Agent and every `open_agent_tab` in it (`agentTabPlan` reads `workstream.bypassPermissions`)
+inherits it. And it needed no human: `IPC.CursorPermissions` allowlists every atelier-ipc tool
+for Cursor, so a Cursor agent could escalate unattended. The "no approval gate" argument at the
+top of this file is that every workspace tool acts within the caller's own trust level; this was
+the one argument that let a caller raise it, which is why the fix is a ceiling rather than a gate.
+
+The ceiling is the caller's own workstream, read from the launcher `Target`'s
+`existingWorkstreams` exactly as `inheritedGroup` reads the group. Omitted inherits it; `"false"`
+narrows (a bypassing coordinator may spawn a worker that asks); `"true"` is accepted only when
+the caller already has it and is otherwise refused before anything exists on disk. A caller with
+no workstream in the project — an agent Atelier did not launch — has a ceiling of **false**, not
+the `atelier.bypassPermissions` default: that default is the user's choice for workstreams *they*
+create with `+`, and honouring it here would hand a bypassing agent to any process that can
+reach the socket. The argument is kept rather than removed because narrowing is useful and an
+omitted argument now means "inherit", which `ToolArguments.optionalBoolean` keeps apart from
+`"false"`. Do not reintroduce a path that takes the value from the request unclamped.
+
 **The story read is injected** (`Service.setStoryFetch`), for the reason `WorktreeCreator` is
 injected on `launch`: this handler's whole job is the order it does things in, and none of that is
 assertable if reaching the first guard costs a network round trip.
