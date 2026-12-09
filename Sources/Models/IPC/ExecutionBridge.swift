@@ -162,6 +162,12 @@ extension IPC {
                         + "unticked. Name processes explicitly, or ask them to tick one."
                 )
             }
+            // Again, because `resolved(for:)` suspended: another start — a second
+            // agent, or the user's Start button — may have begun a run in that
+            // window, and `RunSession.start` does not guard `runStarted`. Nothing
+            // may `await` between these two lines and `session.start`.
+            guard !session.runStarted else { throw ExecutionFailure.alreadyRunning }
+            guard !session.isReclaimingSocket else { throw ExecutionFailure.startInFlight }
             session.start(context)
             return ExecutionStart(
                 started: scope ?? [],

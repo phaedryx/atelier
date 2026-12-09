@@ -797,6 +797,13 @@ externally — the view's Stop button renders only when a run is up, and `close_
 bumps `runGeneration`. Those two callers need `stop()` unconditional once their own question is
 answered, so the guard belongs at the third caller.
 
+**`startExecution` checks both guards twice — before and after resolving the config.**
+`resolved(for:)` suspends (the resolution runs detached, off the main actor), so two starts
+could both pass the first check and both reach `session.start`, which does not guard `runStarted`
+either: two runs, the later replacing the first's surface.
+`ExecutionBridgeTests.test_start_twoConcurrentStarts_produceOneRun` pins it. The second check sits
+immediately before `session.start` with no `await` between; keep it there.
+
 **Every tool is on the `mainActorWork` (60s) tier, never `immediate`.**
 `ProcessCompose.Client.requestTimeout` is 15 seconds, which is exactly what `immediate` is, so a
 tool on that tier would have the helper abandon a call that was about to answer. The control
