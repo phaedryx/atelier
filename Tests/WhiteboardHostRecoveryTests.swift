@@ -86,6 +86,33 @@ final class WhiteboardHostRecoveryTests: XCTestCase {
         )
     }
 
+    /// The write gate must not outlive a page that died under it. A write holding
+    /// it is awaiting the page; if that await never ended, every later write to
+    /// this board would queue behind it forever, with no `.notReady` and nothing
+    /// logged.
+    func test_aPageKilledMidWriteDoesNotWedgeTheGate() async throws {
+        _ = try await host.liveState()
+        let host = try XCTUnwrap(host)
+        let doomed = Task { @MainActor in
+            try await host.serialized {
+                // Holds the gate across a page call that the kill interrupts.
+                _ = try await host.webView.callAsyncJavaScript(
+                    "await new Promise(r => setTimeout(r, 5000)); return null", contentWorld: .page
+                )
+            }
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        try killWebContent()
+        _ = try? await doomed.value
+
+        // Measured: WebKit fails the pending call when its process dies, which
+        // is what releases the gate. If a WebKit ever stopped doing that, this
+        // line hangs rather than failing — a wedged gate cannot be cancelled
+        // out of, which is the very bug — and the run's timeout reports it.
+        _ = try await host.serialized { try await host.apply(self.box("after-kill", y: 0)) }
+        await waitForDisk(containing: "after-kill")
+    }
+
     /// What quitting does to an edit made in the last 800ms: the page debounces
     /// saves, so without a flush that edit never reaches disk.
     func test_flushPersistsAnEditStillInsideTheSaveDebounce() async throws {
