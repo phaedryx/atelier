@@ -91,4 +91,46 @@ final class QuickActionRunnerTests: XCTestCase {
         XCTAssertEqual(runner.state, .failed(.commit))
         XCTAssertEqual(succeeded, [], "nothing ran, so nothing succeeded")
     }
+
+    /// A cancel pressed before the detached task had registered the process
+    /// used to find `runningProcess` still nil and do nothing, so the command
+    /// ran to completion and reported success.
+    func test_cancelImmediatelyAfterStartingStopsTheCommand() async throws {
+        let runner = QuickAction.Runner()
+        var succeeded: [QuickAction] = []
+        runner.onSuccess = { succeeded.append($0) }
+
+        runner.runShellCommand(
+            action: .commit,
+            shell: "/bin/sh",
+            arguments: ["-c", "sleep 3; echo ran-to-completion"],
+            workingDirectory: NSTemporaryDirectory()
+        )
+        runner.cancel()
+
+        let entry = try await waitForCompletedLogEntry(runner)
+        XCTAssertFalse(entry.output.contains("ran-to-completion"), entry.output)
+        XCTAssertNotEqual(entry.exitCode, 0)
+        XCTAssertEqual(succeeded, [])
+    }
+
+    /// `claude -p` starts MCP servers, and a grandchild like that holds the
+    /// output pipe after the shell has exited. The old drain read to EOF and
+    /// `cancel()` only terminated the (already reaped) shell, so the action
+    /// spun until the grandchild chose to exit. Cancel must reach the group.
+    func test_cancelReachesAGrandchildHoldingTheOutputPipe() async throws {
+        let runner = QuickAction.Runner()
+
+        runner.runShellCommand(
+            action: .commit,
+            shell: "/bin/sh",
+            arguments: ["-c", "sleep 30 & echo started"],
+            workingDirectory: NSTemporaryDirectory()
+        )
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        runner.cancel()
+
+        let entry = try await waitForCompletedLogEntry(runner, timeout: 8)
+        XCTAssertTrue(entry.output.contains("started"), entry.output)
+    }
 }
