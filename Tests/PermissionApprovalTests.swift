@@ -219,10 +219,12 @@ final class PendingPermissionDetailTests: XCTestCase {
 // MARK: - Settings
 
 final class PermissionApprovalSettingsTests: XCTestCase {
-    override func tearDown() {
-        UserDefaults.standard.removeObject(forKey: PermissionApprovalSettings.holdKey)
-        UserDefaults.standard.removeObject(forKey: PermissionApprovalSettings.enabledKey)
-        super.tearDown()
+    /// `PermissionApprovalSettings` reads `.standard` with no seam, and the test
+    /// host is the debug app — so this used to delete the developer's own
+    /// approval switch and hold after every test.
+    override func setUp() {
+        super.setUp()
+        preserveStandardDefaults([PermissionApprovalSettings.holdKey, PermissionApprovalSettings.enabledKey])
     }
 
     func test_isOffUntilTurnedOn() {

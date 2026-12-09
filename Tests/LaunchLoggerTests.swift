@@ -6,21 +6,37 @@ import XCTest
 
 final class LaunchLoggerTests: XCTestCase {
     private var testLogsDir: URL!
+    private var defaults: UserDefaults!
+    private var suiteName = ""
     private let testWorkstreamID = UUID(uuidString: "12345678-1234-1234-1234-123456789abc")!
 
+    /// A directory and a defaults suite of this test's own. These used to be the
+    /// real `logs/` cache — shared by every concurrent test host on the machine,
+    /// and deleted in both setUp and tearDown — and `UserDefaults.standard`,
+    /// which under the debug test host is the developer's own debug settings;
+    /// tearDown removed their `detailedLogging` choice outright.
     override func setUp() {
         super.setUp()
-        testLogsDir = LaunchLogger.logsDirectoryURL
-        // Ensure clean state
-        try? FileManager.default.removeItem(at: testLogsDir)
-        // Enable detailed logging for tests
-        UserDefaults.standard.set(true, forKey: "atelier.detailedLogging")
+        testLogsDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("launch-logs-\(UUID().uuidString)", isDirectory: true)
+        suiteName = "LaunchLoggerTests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+        defaults.set(true, forKey: "atelier.detailedLogging")
     }
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: testLogsDir)
-        UserDefaults.standard.removeObject(forKey: "atelier.detailedLogging")
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
         super.tearDown()
+    }
+
+    private func log(_ entry: LaunchLogEntry) {
+        LaunchLogger.log(entry, in: testLogsDir, defaults: defaults)
+    }
+
+    private func logFile(for workstreamID: UUID) -> URL {
+        LaunchLogger.logFileURL(for: workstreamID, in: testLogsDir)
     }
 
     // MARK: - Log entry encoding
@@ -72,19 +88,19 @@ final class LaunchLoggerTests: XCTestCase {
 
     func testLogWritesFileWhenEnabled() {
         let entry = makeEntry(event: "agent-start")
-        LaunchLogger.log(entry)
+        log(entry)
 
-        let logFile = LaunchLogger.logFileURL(for: testWorkstreamID)
+        let logFile = logFile(for: testWorkstreamID)
         XCTAssertTrue(FileManager.default.fileExists(atPath: logFile.path), "Log file should exist when detailed logging is enabled")
     }
 
     func testLogSkipsWhenDisabled() {
-        UserDefaults.standard.set(false, forKey: "atelier.detailedLogging")
+        defaults.set(false, forKey: "atelier.detailedLogging")
 
         let entry = makeEntry(event: "agent-start")
-        LaunchLogger.log(entry)
+        log(entry)
 
-        let logFile = LaunchLogger.logFileURL(for: testWorkstreamID)
+        let logFile = logFile(for: testWorkstreamID)
         XCTAssertFalse(FileManager.default.fileExists(atPath: logFile.path), "Log file should not exist when detailed logging is disabled")
     }
 
@@ -95,11 +111,11 @@ final class LaunchLoggerTests: XCTestCase {
         let entry2 = makeEntry(event: "run-start")
         let entry3 = makeEntry(event: "setup-start")
 
-        LaunchLogger.log(entry1)
-        LaunchLogger.log(entry2)
-        LaunchLogger.log(entry3)
+        log(entry1)
+        log(entry2)
+        log(entry3)
 
-        let logFile = LaunchLogger.logFileURL(for: testWorkstreamID)
+        let logFile = logFile(for: testWorkstreamID)
         let contents = try String(contentsOf: logFile, encoding: .utf8)
         let lines = contents.split(separator: "\n", omittingEmptySubsequences: true)
 
@@ -132,32 +148,29 @@ final class LaunchLoggerTests: XCTestCase {
             shell: "/bin/zsh"
         )
 
-        LaunchLogger.log(entry1)
-        LaunchLogger.log(entry2)
+        log(entry1)
+        log(entry2)
 
-        XCTAssertTrue(FileManager.default.fileExists(atPath: LaunchLogger.logFileURL(for: testWorkstreamID).path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: LaunchLogger.logFileURL(for: otherID).path))
-
-        // Clean up the other file
-        try? FileManager.default.removeItem(at: LaunchLogger.logFileURL(for: otherID))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logFile(for: testWorkstreamID).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logFile(for: otherID).path))
     }
 
     // MARK: - Cleanup
 
     func testRemoveLogDeletesFile() {
         let entry = makeEntry(event: "agent-start")
-        LaunchLogger.log(entry)
+        log(entry)
 
-        let logFile = LaunchLogger.logFileURL(for: testWorkstreamID)
+        let logFile = logFile(for: testWorkstreamID)
         XCTAssertTrue(FileManager.default.fileExists(atPath: logFile.path))
 
-        LaunchLogger.removeLog(for: testWorkstreamID)
+        LaunchLogger.removeLog(for: testWorkstreamID, in: testLogsDir)
         XCTAssertFalse(FileManager.default.fileExists(atPath: logFile.path), "Log file should be deleted after removeLog")
     }
 
     func testRemoveLogNoopsForMissingFile() {
         // Should not throw or crash
-        LaunchLogger.removeLog(for: testWorkstreamID)
+        LaunchLogger.removeLog(for: testWorkstreamID, in: testLogsDir)
     }
 
     // MARK: - Directory
