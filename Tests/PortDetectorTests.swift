@@ -125,6 +125,26 @@ final class PortDetectorTests: XCTestCase {
         XCTAssertNil(RunState.Store.loadValidated(for: workstreamID))
     }
 
+    /// A Restart starts a new `atelier-run` before the old one's monitor has
+    /// noticed its command exit. The new monitor writes its snapshot first, and
+    /// the old monitor's "remove the file on exit" then deleted the *new* run's
+    /// state — the browser lost a live server. The old monitor may only remove
+    /// the snapshot it owns.
+    func testRemovingForAnOldPIDLeavesANewerRunsSnapshotAlone() throws {
+        let oldPID = try deadPID()
+        let newPID = getpid()
+        try RunState.Store.write(
+            RunState.Snapshot(pid: newPID, status: .running, detectedPorts: [4300], selectedPort: 4300, startedAt: Date()),
+            for: workstreamID
+        )
+
+        RunState.Store.remove(for: workstreamID, ifOwnedBy: oldPID)
+        XCTAssertEqual(RunState.Store.load(for: workstreamID)?.pid, newPID)
+
+        RunState.Store.remove(for: workstreamID, ifOwnedBy: newPID)
+        XCTAssertNil(RunState.Store.load(for: workstreamID))
+    }
+
     /// Defect B, from the consumer's side: with no `.stopped` snapshot ever written, a
     /// caller watching the store — `Port.Detector` — must still observe the run ending.
     /// Removing the file is the whole signal; this asserts that removal alone drives the

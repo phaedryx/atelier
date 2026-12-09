@@ -149,6 +149,21 @@ extension RunState {
             try? FileManager.default.removeItem(at: fileURL(for: workstreamID))
         }
 
+        /// Removes the snapshot only when it still belongs to `pid`.
+        ///
+        /// For `atelier-run`'s monitor, which removes the file when its command
+        /// exits. A Restart launches the next run before the old monitor's
+        /// 0.5s poll notices the old command is gone, so the file may already
+        /// hold the *new* run's snapshot by then — and an unconditional remove
+        /// deleted a live run's state. A file that cannot be read is left too:
+        /// it is not provably this run's. The read-then-remove is not atomic,
+        /// but the window is a single file read against a write that happens at
+        /// most once a second.
+        static func remove(for workstreamID: UUID, ifOwnedBy pid: Int32) {
+            guard load(for: workstreamID)?.pid == pid else { return }
+            remove(for: workstreamID)
+        }
+
         static func isProcessRunning(pid: Int32) -> Bool {
             guard pid > 0 else { return false }
             if kill(pid, 0) == 0 {

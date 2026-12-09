@@ -103,7 +103,10 @@ private func runMonitor(configuration: Configuration) -> Never {
     // this line runs. A `.stopped` write is therefore unobservable to every consumer and
     // would only race the watcher for nothing. Removing the file is the one signal that
     // is actually read, as "no session".
-    RunState.Store.remove(for: configuration.workstreamID)
+    //
+    // Only if the file is still ours: a Restart's new `atelier-run` may have
+    // written its own snapshot before this poll noticed the old command exit.
+    RunState.Store.remove(for: configuration.workstreamID, ifOwnedBy: commandPID)
     exit(0)
 }
 
