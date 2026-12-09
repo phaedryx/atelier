@@ -389,6 +389,57 @@ extension Whiteboard {
             }
         }
 
+        /// Whether a write is between its first read of the page and its apply.
+        private var writing = false
+        private var writeWaiters: [CheckedContinuation<Void, Never>] = []
+
+        /// Starts one write — read, plan, apply — with no other write between.
+        ///
+        /// **A write is three awaits, and placement is decided across them.**
+        /// `liveState` reads `nextY`, `measure` sizes the labels, `apply` posts
+        /// the op. Two writes interleaving there both read the same `nextY` and
+        /// draw on top of each other: measured, two concurrent unplaced adds
+        /// came back with identical rects. Every coordinate reads exactly as
+        /// placed, so the digest is right and only the picture is wrong.
+        ///
+        /// The gate is Atelier's writes against each other — agent writes and
+        /// the capture button. A user stroke can still land inside the window;
+        /// that is not a lost edit (the page merges onto the scene it holds at
+        /// apply time), only a placement that may overlap what the user just
+        /// drew.
+        ///
+        /// FIFO with hand-off on release. **The caller owns both ends:**
+        /// `await beginWrite()` and then, on the next line,
+        /// `defer { endWrite() }`, so a throw anywhere in between still
+        /// releases. That is why it is not taken inside `liveState` and released
+        /// inside `apply`: a plan that throws between those two would hold it
+        /// forever. Release is synchronous precisely so it can sit in a `defer`.
+        /// `serialized` is the closure form, for a caller already inside this
+        /// type.
+        func beginWrite() async {
+            if writing {
+                await withCheckedContinuation { writeWaiters.append($0) }
+            } else {
+                writing = true
+            }
+        }
+
+        /// Ends the write `beginWrite` started, handing the gate to the next
+        /// writer in line.
+        func endWrite() {
+            if writeWaiters.isEmpty {
+                writing = false
+            } else {
+                writeWaiters.removeFirst().resume()
+            }
+        }
+
+        func serialized<T>(_ body: () async throws -> T) async rethrows -> T {
+            await beginWrite()
+            defer { endWrite() }
+            return try await body()
+        }
+
         /// Blocks until the page reports itself mounted, or gives up.
         ///
         /// **Both callers reach this before they have posted anything**, so it
@@ -766,38 +817,44 @@ extension Whiteboard {
             // reasoning the `writeAsset` comment gives: the name is
             // content-addressed, so the next capture of the same region reuses
             // this file rather than writing a second one.
-            let layout: Write.Layout
-            do {
-                layout = try await liveState().layout
-            } catch {
-                logger.error("Could not read where to place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
-                return false
+            // Inside the write gate, so a capture and an agent write cannot
+            // both place at the same `nextY` — see `serialized`. The overlay
+            // above is deliberately outside it: a user choosing a region must
+            // not hold up every agent write to this board.
+            return await serialized {
+                let layout: Write.Layout
+                do {
+                    layout = try await liveState().layout
+                } catch {
+                    logger.error("Could not read where to place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
+                    return false
+                }
+                do {
+                    _ = try await apply([
+                        "kind": "image",
+                        // `mintID`'s own comment reads the `atl-` prefix as "an
+                        // agent put this here", which is not true of a capture: the
+                        // user pressed the button, and this element deliberately
+                        // carries no `atelierAuthor` so the digest does not claim
+                        // otherwise. Here the prefix means only "minted by
+                        // Atelier". Reused rather than given its own spelling, so
+                        // the board keeps one id shape instead of growing a second
+                        // for a single caller.
+                        "id": Write.mintID(),
+                        "fileId": fileID,
+                        "name": "\(fileID).png",
+                        "mimeType": "image/png",
+                        "x": layout.originX,
+                        "y": layout.nextY,
+                        "width": size.width,
+                        "height": size.height,
+                    ])
+                } catch {
+                    logger.error("Could not place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
+                    return false
+                }
+                return true
             }
-            do {
-                _ = try await apply([
-                    "kind": "image",
-                    // `mintID`'s own comment reads the `atl-` prefix as "an
-                    // agent put this here", which is not true of a capture: the
-                    // user pressed the button, and this element deliberately
-                    // carries no `atelierAuthor` so the digest does not claim
-                    // otherwise. Here the prefix means only "minted by
-                    // Atelier". Reused rather than given its own spelling, so
-                    // the board keeps one id shape instead of growing a second
-                    // for a single caller.
-                    "id": Write.mintID(),
-                    "fileId": fileID,
-                    "name": "\(fileID).png",
-                    "mimeType": "image/png",
-                    "x": layout.originX,
-                    "y": layout.nextY,
-                    "width": size.width,
-                    "height": size.height,
-                ])
-            } catch {
-                logger.error("Could not place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
-                return false
-            }
-            return true
         }
 
         /// Ends this board's life. Called from both archive paths.

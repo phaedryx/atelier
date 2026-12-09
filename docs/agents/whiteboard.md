@@ -301,8 +301,17 @@ from it stays in Swift. Two reasons, and only the first is obvious:
 2. **The `await` window.** A page-side placement computes across the same gap the mermaid arm
    already documents as its one real hazard: `__whiteboardApply` snapshots the scene at the top, and
    the mermaid arm's `await` lets a user stroke, a capture or another agent's write land in between
-   and be replaced wholesale by that stale snapshot. Swift placing from a `Live` snapshot taken at
-   write time has no such window.
+   and be replaced wholesale by that stale snapshot. Swift placing from a `Live` snapshot cannot
+   *lose* anything that way, because the page merges onto the scene it holds at apply time. **But it
+   has a window of its own, and this paragraph used to say it had none.** `liveState`, `measure` and
+   `apply` are three awaits, and two writes interleaving across them both read the same `nextY`.
+   Measured: two concurrent unplaced adds came back with identical rects, which breaks the layout
+   tool's collision-free claim between calls. `Host.beginWrite`/`endWrite` is a per-board FIFO gate
+   that every `WorkspaceActions` whiteboard write and `captureToBoard` hold from their first read to
+   their apply. The caller owns both ends, with `defer` releasing, because a lock taken in
+   `liveState` and released in `apply` would leak on a plan that throws in between. It serializes
+   Atelier's writes, not the user: a stroke landing inside the window can still be overlapped, but
+   it is never lost. Pinned by `WhiteboardConcurrentWriteTests`.
 
 **Mermaid is the exception, and it is narrow.** Placement lives in the page there because Swift
 cannot even *validate* a mermaid definition — only `parseMermaidToExcalidraw` can say whether it
