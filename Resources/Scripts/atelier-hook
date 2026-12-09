@@ -15,6 +15,12 @@ fi
 PORT_FILE="$HOME/Library/Caches/atelier/hook-port"
 [ -f "$PORT_FILE" ] || exit 0
 PORT=$(cat "$PORT_FILE")
+# The listener's per-launch secret, in its own file (mode 0600) so the port file
+# stays one number for scripts that predate it. Sent only when present: an app
+# from before the token writes no file and takes requests without one.
+TOKEN_FILE="$HOME/Library/Caches/atelier/hook-token"
+TOKEN=""
+[ -f "$TOKEN_FILE" ] && TOKEN=$(cat "$TOKEN_FILE")
 
 # Both values are interpolated into a JSON string, and a project path may
 # legitimately contain a quote or a backslash. Unescaped, one such path would
@@ -55,6 +61,7 @@ if [ "$1" = "--permission" ]; then
   # nothing is listening on the port any more.
   RESPONSE=$(printf '%s' "$BODY" | curl -s -X POST "http://127.0.0.1:${PORT}/permission" \
     -H "Content-Type: application/json" \
+    ${TOKEN:+-H "X-Atelier-Hook-Token: $TOKEN"} \
     --data-binary @- --max-time 330 2>/dev/null)
   # An error page, a truncated body, or the empty response the app sends when it
   # has no answer must not reach stdout: Claude Code parses this output, and
@@ -67,6 +74,7 @@ fi
 
 printf '%s' "$BODY" | curl -s -X POST "http://127.0.0.1:${PORT}/hook" \
   -H "Content-Type: application/json" \
+  ${TOKEN:+-H "X-Atelier-Hook-Token: $TOKEN"} \
   --data-binary @- \
   --max-time 1 -o /dev/null 2>/dev/null
 exit 0

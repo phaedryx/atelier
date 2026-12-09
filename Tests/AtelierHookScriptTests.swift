@@ -43,6 +43,11 @@ final class AtelierHookScriptTests: XCTestCase {
         try? FileManager.default.removeItem(at: home.deletingLastPathComponent())
     }
 
+    /// The arguments the stand-in curl was last called with, one per element.
+    private func curlArguments() throws -> [String] {
+        try String(contentsOf: captured, encoding: .utf8).components(separatedBy: "\n")
+    }
+
     /// Runs the script and returns the JSON body it posted, or nil when it posted nothing.
     private func run(
         _ arguments: [String],
@@ -122,5 +127,26 @@ final class AtelierHookScriptTests: XCTestCase {
         let event = try XCTUnwrap(body["event_input"] as? [String: Any])
         let toolInput = try XCTUnwrap(event["tool_input"] as? [String: Any])
         XCTAssertEqual((toolInput["content"] as? String)?.count, content.count)
+    }
+
+    /// The app publishes a per-launch secret beside the port, and the listener
+    /// takes only requests that carry it — any local process can otherwise
+    /// reach a loopback port and forge an agent's state.
+    func test_theTokenBesideThePort_isSentAsAHeader() throws {
+        let tokenFile = home.appendingPathComponent("Library/Caches/atelier/hook-token")
+        try "abc123\n".write(to: tokenFile, atomically: true, encoding: .utf8)
+
+        _ = try run([], environment: ["CLAUDE_PROJECT_DIR": workspace.path])
+
+        let args = try curlArguments()
+        XCTAssertTrue(args.contains("X-Atelier-Hook-Token: abc123"), args.joined(separator: " "))
+    }
+
+    /// An app from before the token writes no file, and must still be reached.
+    func test_noTokenFile_sendsNoTokenHeader() throws {
+        _ = try run([], environment: ["CLAUDE_PROJECT_DIR": workspace.path])
+
+        let args = try curlArguments()
+        XCTAssertFalse(args.contains { $0.hasPrefix("X-Atelier-Hook-Token") }, args.joined(separator: " "))
     }
 }
