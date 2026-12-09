@@ -704,7 +704,7 @@ struct TerminalContainerView: View {
             // when they are clicked. Wrapping bare `Button`s instead of
             // `TabBarActionButton`, or moving its styling into a `ButtonStyle`,
             // changes nothing: all three collapse the same way. These buttons
-            // are bespoke on purpose (tertiary until hover, their own hover
+            // are bespoke on purpose (dimmed until hover, their own hover
             // background, a tooltip each) and none of that survives becoming a
             // segment.
             HStack(spacing: 2) {
@@ -2059,8 +2059,8 @@ private struct TabBarActionButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 11))
-                .foregroundStyle(isHovering ? .primary : .tertiary)
+                .font(.system(size: 13))
+                .foregroundStyle(isHovering ? Color.primary : Color.primary.opacity(0.75))
                 .padding(.horizontal, 6)
                 .frame(minHeight: 24)
                 .background(isHovering ? Color.primary.opacity(0.08) : .clear)
