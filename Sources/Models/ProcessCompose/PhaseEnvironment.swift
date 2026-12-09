@@ -24,8 +24,9 @@ private let logger = Logger(subsystem: "atelier", category: "phase-environment")
 /// `Port.Allocator` is deterministic per worktree and per variable name, so a
 /// plan resolved here lands on the same numbers Start does, modulo the liveness
 /// probe: both walk forward past a port that happens to be bound at the moment
-/// they look, and what is bound differs between worktree creation and Start.
-/// A `fixed` port never moves.
+/// they look, and what is bound differs between worktree creation and Start —
+/// except a port the workstream's own run holds, which both read as ours
+/// (`ownRunPorts`). A `fixed` port never moves.
 extension ProcessCompose {
     enum PhaseEnvironment {
         /// - Parameter defaultBranch: passed in rather than resolved here so this
@@ -53,7 +54,11 @@ extension ProcessCompose {
                 port: Port.Allocator.port(for: worktreePath),
                 defaultBranch: defaultBranch,
                 slot: slot,
-                portPlan: portPlan(projectDirectory: projectDirectory, worktreePath: worktreePath)
+                portPlan: portPlan(
+                    projectDirectory: projectDirectory,
+                    worktreePath: worktreePath,
+                    ownPorts: ownRunPorts(workstreamID: workstreamID)
+                )
             )
         }
 
@@ -87,16 +92,27 @@ extension ProcessCompose {
             return environment
         }
 
+        /// The ports this workstream's own run is listening on, from
+        /// `atelier-run`'s snapshot — empty when nothing is running. See
+        /// `PortPlan.resolve`'s `ownPorts`.
+        static func ownRunPorts(workstreamID: UUID) -> Set<Int> {
+            Set(RunState.Store.loadValidated(for: workstreamID)?.detectedPorts ?? [])
+        }
+
         /// Resolve `ports.yaml` for this worktree, or nothing if it cannot be read.
         ///
         /// A malformed file logs and yields an empty plan rather than refusing to
         /// run the phase. Nobody is watching an unattended phase, so throwing here
         /// would strand a worktree on a YAML error with no visible cause; the
         /// Execution tab is where that error is meant to be read.
-        private static func portPlan(projectDirectory: String, worktreePath: String) -> ProcessCompose.PortPlan {
+        private static func portPlan(
+            projectDirectory: String,
+            worktreePath: String,
+            ownPorts: Set<Int>
+        ) -> ProcessCompose.PortPlan {
             do {
                 guard let config = try ProcessCompose.PortsConfig.load(from: projectDirectory) else { return .empty }
-                return ProcessCompose.PortPlan.resolve(config, workingDirectory: worktreePath)
+                return ProcessCompose.PortPlan.resolve(config, workingDirectory: worktreePath, ownPorts: ownPorts)
             } catch {
                 logger.warning("ports.yaml: \(error.localizedDescription, privacy: .public)")
                 return .empty

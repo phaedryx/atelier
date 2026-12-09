@@ -32,9 +32,11 @@ final class PhaseEnvironmentTests: XCTestCase {
         )
     }
 
-    private func variables() -> [String: String] {
+    private func variables(
+        workstreamID: UUID = UUID(uuidString: "3F2504E0-4F89-11D3-9A0C-0305E82C3301")!
+    ) -> [String: String] {
         ProcessCompose.PhaseEnvironment.variables(
-            workstreamID: UUID(uuidString: "3F2504E0-4F89-11D3-9A0C-0305E82C3301")!,
+            workstreamID: workstreamID,
             projectName: "app",
             workstreamName: "amber-otter",
             projectDirectory: projectDirectory.path,
@@ -71,6 +73,30 @@ final class PhaseEnvironmentTests: XCTestCase {
         // that it is a port at all is the claim.
         let assigned = try XCTUnwrap(vars["BFF_PORT"].flatMap(Int.init))
         XCTAssertGreaterThan(assigned, 1024)
+    }
+
+    /// The unattended phases and every agent-spawn path resolve the plan here,
+    /// while the workstream's own stack may be running. Its server holds its
+    /// own port, so the plain probe walked past it and a verification check
+    /// got `WEB_PORT` + 1 — a port nothing listens on. The run's detected ports
+    /// (`RunState`) are the workstream's own.
+    func testAPortHeldByTheWorkstreamsOwnRunIsNotMovedOffIt() throws {
+        try writePortsFile("""
+        ports:
+          WEB_PORT: { assigned: true, browser: true }
+        """)
+        let hashed = Port.Allocator.port(for: worktree.path, salt: "WEB_PORT")
+        let listener = try XCTUnwrap(PhaseEnvironmentTestListener(port: hashed), "port \(hashed) is already in use on this host")
+        defer { listener.close() }
+
+        let workstreamID = UUID()
+        try RunState.Store.write(
+            RunState.Snapshot(pid: getpid(), status: .running, detectedPorts: [hashed], selectedPort: hashed, startedAt: Date()),
+            for: workstreamID
+        )
+        defer { RunState.Store.remove(for: workstreamID) }
+
+        XCTAssertEqual(variables(workstreamID: workstreamID)["WEB_PORT"], "\(hashed)")
     }
 
     /// The rest of the workstream identity, so a `dispose` process can name the
@@ -186,5 +212,33 @@ final class PhaseEnvironmentTests: XCTestCase {
 
         XCTAssertNil(child["PATH"])
         XCTAssertEqual(child["HOME"], "/h")
+    }
+}
+
+/// A listener on a chosen port, so the probe meets the real thing.
+private final class PhaseEnvironmentTestListener {
+    private let descriptor: Int32
+
+    init?(port: Int) {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port).bigEndian)
+        address.sin_addr.s_addr = INADDR_ANY
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(fd, 1) == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        descriptor = fd
+    }
+
+    func close() {
+        Darwin.close(descriptor)
     }
 }
