@@ -196,7 +196,7 @@ final class IPCVerificationToolsTests: XCTestCase {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             let response = await call(.receiveMessages, [:], as: identity)
-            if case let .messages(messages) = response.payload, !messages.isEmpty {
+            if case let .messages(messages, _) = response.payload, !messages.isEmpty {
                 return messages
             }
             try? await Task.sleep(nanoseconds: 20_000_000)

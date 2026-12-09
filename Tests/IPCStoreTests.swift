@@ -241,32 +241,100 @@ final class IPCStoreTests: XCTestCase {
 
     // ==================== 10. Message Limit ====================
 
-    func test_messageLimit_dropsOldest() async throws {
-        // Arrange
+    /// A full inbox refuses the new message rather than evicting the oldest.
+    /// Eviction told the newest sender "Delivered" and then threw away a
+    /// message whose sender had been told the same thing — so a "Delivered"
+    /// could be false, and nobody would ever learn it. A refusal reaches the
+    /// sender who can act on it.
+    func test_messageLimit_refusesTheNewestAndKeepsEveryDeliveredMessage() async throws {
         let store = makeStore()
         let peerA = await store.registerPeer(name: "A", role: "terminal")
         let peerB = await store.registerPeer(name: "B", role: "terminal")
 
-        // Act — send 101 messages; limit is 100
-        for i in 0 ..< 101 {
-            _ = try await store.sendMessage(
-                from: peerA.id, to: peerB.id, content: "msg-\(i)"
-            )
+        for i in 0 ..< 100 {
+            _ = try await store.sendMessage(from: peerA.id, to: peerB.id, content: "msg-\(i)")
+        }
+        do {
+            _ = try await store.sendMessage(from: peerA.id, to: peerB.id, content: "msg-100")
+            XCTFail("the 101st message must be refused")
+        } catch let error as IPC.Error {
+            guard case .inboxFull = error else { return XCTFail("expected inboxFull, got \(error)") }
+            XCTAssertTrue(error.localizedDescription.contains("B"), "the refusal must name the recipient: \(error.localizedDescription)")
         }
 
-        // Assert
-        let inbox = await store.receiveMessages(for: peerB.id)
-        XCTAssertEqual(inbox.count, 100,
-                       "Inbox should cap at 100 messages, dropping the oldest")
+        let contents = await store.receiveMessages(for: peerB.id).map(\.content)
+        XCTAssertEqual(contents.count, 100)
+        XCTAssertEqual(contents.first, "msg-0", "a message its sender was told was delivered must not be evicted")
+        XCTAssertFalse(contents.contains("msg-100"))
+    }
 
-        // The oldest message (msg-0) should have been dropped
-        let contents = inbox.map(\.content)
-        XCTAssertFalse(contents.contains("msg-0"),
-                       "Oldest message (msg-0) should be dropped")
-        XCTAssertTrue(contents.contains("msg-100"),
-                      "Newest message (msg-100) should be present")
-        XCTAssertTrue(contents.contains("msg-1"),
-                      "Second oldest message (msg-1) should still be present")
+    func test_broadcast_skipsAFullInboxAndReportsWhichOne() async throws {
+        let store = makeStore()
+        let sender = await store.registerPeer(name: "S", role: "")
+        let full = await store.registerPeer(name: "F", role: "")
+        let roomy = await store.registerPeer(name: "R", role: "")
+        for i in 0 ..< 100 {
+            _ = try await store.sendMessage(from: sender.id, to: full.id, content: "msg-\(i)")
+        }
+
+        let delivered = try await store.broadcast(from: sender.id, content: "hello", to: [full.id, roomy.id])
+
+        XCTAssertEqual(delivered.map(\.to), [roomy.id])
+        let fullContents = await store.receiveMessages(for: full.id).map(\.content)
+        XCTAssertEqual(fullContents.count, 100)
+        XCTAssertEqual(fullContents.first, "msg-0")
+    }
+
+    /// Atelier's own notices are not peer chatter and are not refused: a
+    /// verification verdict landing in a full inbox would otherwise be lost.
+    func test_systemMessages_areDeliveredToAFullInbox() async throws {
+        let store = makeStore()
+        let sender = await store.registerPeer(name: "S", role: "")
+        let full = await store.registerPeer(name: "F", role: "")
+        for i in 0 ..< 100 {
+            _ = try await store.sendMessage(from: sender.id, to: full.id, content: "msg-\(i)")
+        }
+
+        let notice = try await store.deliverSystemMessage(from: "atelier/verification", to: full.id, content: "done")
+
+        XCTAssertNotNil(notice)
+        let contents = await store.receiveMessages(for: full.id).map(\.content)
+        XCTAssertEqual(contents.count, 101)
+        XCTAssertEqual(contents.first, "msg-0")
+    }
+
+    /// One read is bounded by bytes, not by count: 100 messages at the 64KB
+    /// content cap is 6.4MB in one tool result, far past what an MCP client
+    /// will show — and the read is delete-on-read, so what it truncated was
+    /// gone. What does not fit stays queued, in order.
+    func test_receive_drainsOnlyWhatFitsTheBudget_andLeavesTheRestQueued() async throws {
+        let store = makeStore()
+        let peerA = await store.registerPeer(name: "A", role: "")
+        let peerB = await store.registerPeer(name: "B", role: "")
+        let big = String(repeating: "x", count: 40_000)
+        for i in 0 ..< 3 {
+            _ = try await store.sendMessage(from: peerA.id, to: peerB.id, content: "\(i)" + big)
+        }
+
+        let first = await store.receiveMessages(for: peerB.id, maxBytes: 65_536)
+        XCTAssertEqual(first.map { $0.content.prefix(1) }, ["0"])
+        let remaining = await store.inboxCount(for: peerB.id)
+        XCTAssertEqual(remaining, 2)
+
+        let second = await store.receiveMessages(for: peerB.id, maxBytes: 65_536)
+        XCTAssertEqual(second.map { $0.content.prefix(1) }, ["1"])
+    }
+
+    /// A single message larger than the budget still comes out — otherwise it
+    /// would block the inbox forever. The content cap keeps it under 64KB.
+    func test_receive_alwaysReturnsAtLeastOneMessage() async throws {
+        let store = makeStore()
+        let peerA = await store.registerPeer(name: "A", role: "")
+        let peerB = await store.registerPeer(name: "B", role: "")
+        _ = try await store.sendMessage(from: peerA.id, to: peerB.id, content: String(repeating: "x", count: 100))
+
+        let got = await store.receiveMessages(for: peerB.id, maxBytes: 10)
+        XCTAssertEqual(got.count, 1)
     }
 
     // ==================== 11. Peer TTL ====================
@@ -1298,53 +1366,31 @@ final class IPCStoreTests: XCTestCase {
                        "requeue on an expired peer must not revive it")
     }
 
-    func test_requeue_capsCombinedTotal_dropsOldestOfTheRequeuedMessagesFirst() async throws {
-        // Contract: if requeuing would push the peer's inbox over
-        // maxMessagesPerPeer (100), requeue must trim from the FRONT of
-        // the combined array — same drop-oldest-first policy as
-        // appendCapped — so the oldest of the requeued (earlier-sent)
-        // messages are dropped before any message that arrived during
-        // the gap.
-        // Arrange
+    /// Requeued messages were already accepted once — their senders were told
+    /// "Delivered" — so requeue trims nothing, even when messages that arrived
+    /// meanwhile take the inbox past the cap. It used to drop the oldest of the
+    /// requeued ones, which is the silent loss refuse-on-full exists to end.
+    func test_requeue_keepsEveryMessage_evenPastTheCap() async throws {
         let store = makeStore()
         let peerA = await store.registerPeer(name: "A", role: "terminal")
         let peerB = await store.registerPeer(name: "B", role: "terminal")
 
-        // 60 messages, all received (and thereby deleted) in one call.
         for i in 0 ..< 60 {
             _ = try await store.sendMessage(from: peerA.id, to: peerB.id, content: "requeued-\(i)")
         }
         let received = await store.receiveMessages(for: peerB.id)
         XCTAssertEqual(received.count, 60, "Precondition: all 60 messages were received in one call")
 
-        // 50 more arrive during the gap before requeue runs — 60 + 50 = 110, over the 100 cap.
         for i in 0 ..< 50 {
             _ = try await store.sendMessage(from: peerA.id, to: peerB.id, content: "gap-\(i)")
         }
 
-        // Act
         await store.requeue(received, for: peerB.id)
 
-        // Assert
-        let redelivered = await store.receiveMessages(for: peerB.id)
-        XCTAssertEqual(redelivered.count, 100,
-                       "Combined total must be trimmed to maxMessagesPerPeer (100)")
-
-        let contents = redelivered.map(\.content)
-        for i in 0 ..< 10 {
-            XCTAssertFalse(contents.contains("requeued-\(i)"),
-                           "The oldest 10 of the requeued messages must be dropped to make room")
-        }
-        for i in 10 ..< 60 {
-            XCTAssertTrue(contents.contains("requeued-\(i)"),
-                          "Requeued messages after the dropped oldest 10 must survive the trim")
-        }
-        for i in 0 ..< 50 {
-            XCTAssertTrue(contents.contains("gap-\(i)"),
-                          "Messages that arrived during the gap must all survive the trim")
-        }
-        XCTAssertEqual(contents.first, "requeued-10",
-                       "The oldest surviving requeued message must still be returned first")
+        let contents = await store.receiveMessages(for: peerB.id).map(\.content)
+        XCTAssertEqual(contents.count, 110)
+        XCTAssertEqual(contents.first, "requeued-0", "requeued messages go back in front, in order")
+        XCTAssertEqual(contents.last, "gap-49")
     }
 
     // MARK: - Connection pinning

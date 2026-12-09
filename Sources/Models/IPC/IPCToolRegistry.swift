@@ -321,8 +321,11 @@ extension IPC.Tool {
                 replyDeadline: IPC.ToolSpec.Deadline.immediate,
                 isSafeToReplay: false,
                 description: """
-                Take everything waiting in your inbox. Messages are deleted as they are
-                returned, so act on what you get. Check at natural boundaries — after
+                Take what is waiting in your inbox, oldest first. Messages are deleted as
+                they are returned, so act on what you get. A long backlog comes in batches:
+                the reply says when more are still queued, and another call reads them.
+                An inbox holds 100 unread messages; past that, senders are refused until
+                you read. Check at natural boundaries — after
                 finishing a task, before asking the user a question — because a message
                 can arrive at any point and nothing guarantees you will be interrupted
                 for it.

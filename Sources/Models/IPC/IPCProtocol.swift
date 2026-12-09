@@ -845,7 +845,10 @@ extension IPC {
         case peers([PeerInfo])
         case peerList(PeerList)
         case peer(PeerInfo)
-        case messages([MessageInfo])
+        /// The messages this read drained, and how many are still queued
+        /// behind them — non-zero when the read hit
+        /// `IPC.Service.receiveBudgetBytes`.
+        case messages([MessageInfo], remaining: Int)
         case tabs([TabInfo])
         case reviewComments([ReviewCommentInfo])
         case verificationRun(VerificationRunInfo)

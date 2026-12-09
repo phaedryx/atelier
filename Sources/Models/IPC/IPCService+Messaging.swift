@@ -145,18 +145,38 @@ extension IPC.Service {
         do {
             let delivered = try await store.broadcast(from: sender, content: content, to: audience)
             await nudge(delivered.map(\.to), from: sender)
-            return .success(id: request.id, .text("Delivered to \(delivered.count) peer\(delivered.count == 1 ? "" : "s")."))
+            var answer = "Delivered to \(delivered.count) peer\(delivered.count == 1 ? "" : "s")."
+            // A recipient missing from `delivered` either left between the two
+            // hops or has a full inbox; only the second is worth a sentence.
+            let reached = Set(delivered.map(\.to))
+            var full: [String] = []
+            for id in audience where !reached.contains(id) {
+                if let peer = await store.peerStatus(id: id) {
+                    full.append(peer.name)
+                }
+            }
+            if !full.isEmpty {
+                answer += " Not delivered to \(full.joined(separator: ", ")): inbox full (100 unread messages)."
+            }
+            return .success(id: request.id, .text(answer))
         } catch {
             return .failure(id: request.id, error.localizedDescription)
         }
     }
+
+    /// Content bytes one `receive_messages` drains, at least one message
+    /// regardless. One message's own cap, so a read is never larger than the
+    /// largest single message — 100 of them at once (6.4MB) is far past what
+    /// an MCP client shows, and this read deletes what it returns.
+    static let receiveBudgetBytes = 65_536
 
     func receiveMessages(for request: Request) async -> Response {
         guard let peerID = registeredPeerID(request) else {
             return .failure(id: request.id, Error.unregisteredPeer.localizedDescription)
         }
 
-        let messages = await store.receiveMessages(for: peerID)
+        let messages = await store.receiveMessages(for: peerID, maxBytes: Self.receiveBudgetBytes)
+        let remaining = await store.inboxCount(for: peerID)
         var infos: [MessageInfo] = []
         let now = Date()
         for message in messages {
@@ -186,7 +206,7 @@ extension IPC.Service {
         // receiveMessages is delete-on-read, so a payload that cannot be encoded
         // would take the messages with it. Prove it encodes while the store can
         // still take them back.
-        let payload = Payload.messages(infos)
+        let payload = Payload.messages(infos, remaining: remaining)
         guard (try? JSONEncoder().encode(payload)) != nil else {
             await store.requeue(messages, for: peerID)
             return .failure(id: request.id, "Could not encode the waiting messages; they are still in your inbox.")

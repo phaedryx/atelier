@@ -721,6 +721,20 @@ list) and a **check's name**, which is the user's and unbounded — a 200KB name
 `verification.yaml` is legal YAML. And a run that finished having run **nothing** must never
 render as a pass, which is what the run-level notice above is for.
 
+**An inbox refuses when full; it never evicts, and a read is cut to a byte budget.** The store
+holds 100 unread messages per peer. It used to drop the oldest past that while telling the
+newest sender "Delivered" — so the evicted message's sender, told the same thing earlier, had been
+told something false and could never learn it. `send_message` now fails with
+`IPC.Error.inboxFull` naming the recipient, and `broadcast` delivers to the rest and names the
+full ones. Atelier's own notices (`deliverSystemMessage`) are exempt, because a verdict lost to
+somebody's chatter is the worse outcome and they are bounded by the runs and tasks that produce
+them; `requeue` trims nothing either, since those messages were already accepted once. And
+`receive_messages` drains at most `IPC.Service.receiveBudgetBytes` (64KB, one message's cap) of
+content per call, always at least one message, leaving the rest queued in order:
+`Payload.messages` carries `remaining` and the helper ends the reply by saying how many are left.
+It used to drain all 100 at once — up to 6.4MB in one tool result, past what an MCP client shows,
+from a read that deletes what it returns.
+
 Two agents in one worktree is a supported shape, not a mistake — `/ping-pong`-style pairing
 wants it. They are distinguishable because every Atelier-launched terminal exports its own
 `ATELIER_SURFACE_ID`, which `IPC.Service.PeerContext` carries and `PeerInfo.surfaceID` reports.

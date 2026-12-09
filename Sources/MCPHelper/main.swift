@@ -260,9 +260,9 @@ func renderText(_ payload: IPC.Payload?) -> String {
         return header + "\n" + renderPeers(list.peers)
     case let .peer(peer):
         return renderPeer(peer)
-    case let .messages(messages):
+    case let .messages(messages, remaining):
         guard !messages.isEmpty else { return "No new messages." }
-        return messages.map { message in
+        let rendered = messages.map { message in
             // A message from Atelier itself reports its reserved label in both
             // fields — there is no peer id, because there is no peer to reply to.
             let attribution = message.from == message.fromName
@@ -270,6 +270,11 @@ func renderText(_ payload: IPC.Payload?) -> String {
                 : "\(message.fromName) (\(message.from))"
             return "From \(attribution), \(message.sentSecondsAgo)s ago:\n\(message.content)"
         }.joined(separator: "\n\n")
+        guard remaining > 0 else { return rendered }
+        // Said last, where an agent finishing the batch will read it: the rest
+        // are still queued, not lost, and one more call fetches them.
+        return rendered + "\n\n\(remaining) more message\(remaining == 1 ? " is" : "s are") still in your inbox "
+            + "— this reply was cut to fit. Call receive_messages again to read them."
     case let .tabs(tabs):
         guard !tabs.isEmpty else { return "This workstream has no tabs." }
         return tabs.map { tab in
