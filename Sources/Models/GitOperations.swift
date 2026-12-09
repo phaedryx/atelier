@@ -1452,13 +1452,8 @@ extension Git {
             let fm = FileManager.default
             guard fm.fileExists(atPath: worktreePath) else { return nil }
 
-            guard let listing = run(args: ["worktree", "list", "--porcelain"], in: projectPath) else {
-                return gitFailure
-            }
-            let registered = listing.split(separator: "\n").contains { line in
-                line.hasPrefix("worktree ") && String(line.dropFirst("worktree ".count)).canonicalPath == resolvedWorktree
-            }
-            if registered {
+            guard let registrations = registeredWorktrees(at: projectPath) else { return gitFailure }
+            if registrations.contains(where: { $0.path.canonicalPath == resolvedWorktree }) {
                 logger.error(
                     "[Atelier] git refused to remove registered worktree \(resolvedWorktree, privacy: .public); leaving it in place"
                 )
