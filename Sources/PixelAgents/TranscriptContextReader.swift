@@ -61,11 +61,14 @@ enum TranscriptContextReader {
     /// `message.usage` and sums its input-side token counts (missing → 0). The
     /// model comes from that same entry, never a later one.
     /// Malformed lines are skipped; never throws. Returns nil when no usable line.
+    ///
+    /// Walks the lines newest-first and stops at the first match. This runs on
+    /// the main actor on every hook event that carries a transcript (throttled,
+    /// but forced at each turn end), and parsing every line of a 256KB tail to
+    /// keep only the last result was the whole cost of the read.
     static func usage(contents: String) -> Reading? {
-        var latest: Reading?
-        for line in contents.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard let data = String(line).data(using: .utf8),
-                  let entry = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        for line in contents.split(separator: "\n", omittingEmptySubsequences: true).reversed() {
+            guard let entry = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   entry["type"] as? String == "assistant",
                   let message = entry["message"] as? [String: Any],
                   let usageDict = message["usage"] as? [String: Any]
@@ -73,9 +76,9 @@ enum TranscriptContextReader {
             let used = int(usageDict, "input_tokens")
                 + int(usageDict, "cache_creation_input_tokens")
                 + int(usageDict, "cache_read_input_tokens")
-            latest = Reading(usedTokens: used, model: message["model"] as? String)
+            return Reading(usedTokens: used, model: message["model"] as? String)
         }
-        return latest
+        return nil
     }
 
     private static func int(_ dict: [String: Any], _ key: String) -> Int {
