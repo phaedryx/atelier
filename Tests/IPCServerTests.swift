@@ -639,6 +639,57 @@ final class IPCServerTests: XCTestCase {
         XCTAssertTrue(listed.contains("survivor"), "expected the re-registered peer, got: \(listed)")
     }
 
+    /// The other order: Atelier is still down when the call lands, so the
+    /// reconnect inside `call()` fails. That path cleared `endpoint` and kept
+    /// `peerID`, so the next call's `ensureRegistered` returned early on the
+    /// stale id and the session spoke to the new app as a peer it never saw —
+    /// missing from `list_peers`, and told to register by every messaging tool.
+    func test_helper_reregistersWhenAtelierWasStillDownDuringACall() throws {
+        let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
+        _ = try waitForEndpoint()
+
+        func environment(workstream: String) -> [String: String] {
+            var environment = ProcessInfo.processInfo.environment
+            environment["ATELIER_PROJECT_DIR"] = "/repos/atelier"
+            environment["ATELIER_WORKSTREAM"] = workstream
+            environment["ATELIER_WORKSTREAM_ID"] = UUID().uuidString
+            environment["ATELIER_SURFACE_ID"] = UUID().uuidString
+            return environment
+        }
+
+        let survivor = try MCPProcess(helper: helper, environment: environment(workstream: "wry-amber-lexer"))
+        XCTAssertNotNil(survivor.callTool("register_peer", ["name": "survivor", "role": "keeps going"]))
+
+        server.stop()
+        let downDeadline = Date().addingTimeInterval(5)
+        while Date() < downDeadline, IPC.Endpoint.read() != nil {
+            usleep(20_000)
+        }
+        // Answered with a failure rather than a payload; the text is not the point.
+        _ = survivor.callTool("list_peers")
+
+        let restarted = IPC.Server(service: IPC.Service())
+        defer { restarted.stop() }
+        restarted.start()
+        /// Both sides start nil, so "equal" is not "published".
+        func published() -> Bool {
+            guard let port = IPC.Endpoint.read()?.port else { return false }
+            return port == restarted.boundPort
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, !published() {
+            usleep(20_000)
+        }
+        XCTAssertTrue(published(), "the restarted listener did not publish a new endpoint")
+
+        _ = survivor.callTool("list_peers")
+
+        let observer = try MCPProcess(helper: helper, environment: environment(workstream: "bold-crimson-parser"))
+        XCTAssertNotNil(observer.callTool("register_peer", ["name": "observer"]))
+        let listed = try XCTUnwrap(observer.callTool("list_peers"))
+        XCTAssertTrue(listed.contains("survivor"), "expected the re-registered peer, got: \(listed)")
+    }
+
     /// The bug: a lost connection made the helper re-send the call, and a
     /// `create_workstream` sent twice creates two worktrees — or tells the
     /// caller its creation failed, under a name the first copy had just taken.

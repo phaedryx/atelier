@@ -599,8 +599,15 @@ final class IPCBridge {
         // Atelier went away mid-session — almost always a restart during
         // development. Reconnect so the rest of the session works, whether or
         // not this particular call can be retried.
+        //
+        // The peer id goes with the endpoint, here and not only after a
+        // successful reconnect: if Atelier is still down, the next call's
+        // `ensureRegistered` sees no endpoint to compare, and a kept id makes it
+        // return early — so the session would speak to the restarted app as a
+        // peer its empty store never saw.
         transport.disconnect()
         endpoint = nil
+        peerID = nil
         if let failure = connect() {
             return .failed("Atelier closed the IPC connection. \(failure)")
         }
@@ -608,7 +615,6 @@ final class IPCBridge {
         // A restarted app has an empty store, so the peer id from before is
         // meaningless. Re-register under the same name before retrying.
         if tool != .registerPeer, let registration {
-            peerID = nil
             _ = attempt(tool: .registerPeer, arguments: registration)
         }
 
