@@ -489,6 +489,10 @@ struct ContentView: View {
                 guard !keyMonitorInstalled else { return }
                 keyMonitorInstalled = true
                 NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    // A sheet, a modal or the palette gets the chord untouched:
+                    // ⌘W in the New Workstream sheet used to close the tab
+                    // behind it. See `KeyMonitorGate`.
+                    guard KeyMonitorGate.current(for: event).mayIntercept else { return event }
                     switch commandKeyAction(
                         charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                         modifierFlags: event.modifierFlags
@@ -739,6 +743,11 @@ struct ContentView: View {
                 .padding(.top, 120)
             }
             .transition(.opacity)
+            // The key monitors read this, because the palette is an overlay
+            // inside the main window and no window check can see it. See
+            // `KeyMonitorGate`.
+            .onAppear { CommandPaletteVisibility.isShowing = true }
+            .onDisappear { CommandPaletteVisibility.isShowing = false }
         }
     }
 

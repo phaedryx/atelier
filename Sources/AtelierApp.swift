@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Contextual shortcuts via key monitor (avoids cluttering the menu bar)
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  KeyMonitorGate.current(for: event).mayIntercept,
                   let chars = event.charactersIgnoringModifiers
             else { return event }
             if let digit = chars.first?.wholeNumberValue, (1 ... 9).contains(digit) {

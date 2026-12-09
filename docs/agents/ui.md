@@ -369,6 +369,16 @@ When adding, removing, or changing keyboard shortcuts:
    (Cmd+1-9, Cmd+L) and `ContentView.commandKeyAction` (Cmd+[/], Cmd+Shift+{/},
    Cmd+W). A chord one of those swallows never reaches a menu item, so adding it
    to the menu alone does nothing.
+7. Both monitors ask **`KeyMonitorGate`** first, and a new monitor must too. The
+   monitors are local, so they see key-downs in sheets, behind alerts and while
+   the palette has focus; acting on all of them is how ⌘W in the New Workstream
+   sheet closed the Execution tab behind it and stopped the dev stack. The gate
+   passes the event through untouched unless it is in the main window with no
+   sheet, no app-modal session and no palette (`CommandPaletteVisibility`, which
+   `ContentView` mirrors because the palette is an overlay no window check
+   sees). Passing ⌘W through is safe only because `CommandGroup(replacing:
+   .saveItem)` removes SwiftUI's File ▸ Close — put that item back and an
+   unclaimed ⌘W closes the app's only window.
 
 **`HelpView.swift` is the list to reconcile against.** It is the one a user can
 read, and every other list here has drifted from it at least once — this section
