@@ -259,8 +259,10 @@ Four consequences worth keeping:
 3. **Only the main session's reading is taken.** `open_agent_tab` registers
    the status line for the agent it spawns too, and two agents in one worktree
    report the same `project_dir` — so `handleStatusLine` drops a payload whose
-   surface id is not the workstream's own, the same restriction the transcript
-   path gets from `event.agentId == "main"`. The comparison is on `UUID` values,
+   surface id is not the workstream's own, the same rule `handle` applies to
+   hook events (below). `event.agentId == "main"` is **not** that restriction:
+   every top-level agent's events are "main", whichever tab it runs in; it
+   separates a session from its subagents, not one session from another. The comparison is on `UUID` values,
    never on the strings: `ATELIER_SURFACE_ID` is exported uppercase and the
    workstream id is written lowercase, so comparing text would reject every real
    Coding Agent tab. A payload with no surface id at all is a session started by
@@ -272,6 +274,21 @@ Four consequences worth keeping:
    agent is alive in the sense the row's status word means — and `hasLiveSession`
    is what decides whether a row may speak at all, which `HookChannelBanner`
    depends on.
+
+**The row, the roster and the context meter belong to the Coding Agent alone.** A hook
+event is attributed to a workstream by `project_dir`, which a second agent in the same
+worktree — a reviewer `open_agent_tab` started — shares. Attributed by directory alone, that
+agent's `Stop` emptied the Coding Agent's roster and marked a working row finished (and the next
+`PreToolUse` did not lift it), and its `SessionEnd` dropped the meter. So `handle` applies the
+status line's rule: an event whose surface id parses to a UUID other than the workstream's own
+updates **that surface's** state (`surfaceStates`, which `AgentNudge` and `PromptInjector` read)
+and nothing else — no roster, no row, no transcript, no `liveSessionIDs`, no sweep timer. No
+surface id is a session started by hand in the worktree and is taken; an unparseable one is
+dropped. One consequence worth knowing: a *peer's* permission prompt no longer turns the row
+orange or posts the desktop notification. With in-app approval on, its banner still says it is
+from another pane (`PermissionRequestBanner.isFromAnotherPane`); with it off, the peer's own pane
+is where it asks. (An earlier commit, b4de0fac, attributed by surface id to tell *group
+coordinators* apart; it went with the groups revert, 44f8c43d, and solved a different problem.)
 
 **The transcript is the fallback and stays one.** `TranscriptContextReader`
 parses `message.usage` out of the JSONL tail, which works, but Claude Code's own
