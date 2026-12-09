@@ -391,6 +391,21 @@ When adding, removing, or changing keyboard shortcuts:
    .saveItem)` removes SwiftUI's File ▸ Close — put that item back and an
    unclaimed ⌘W closes the app's only window.
 
+**App chords shadow the surfaces' own bindings, knowingly.** A local monitor runs
+before any view, and a menu key equivalent runs before `keyDown` on a view that
+does not override `performKeyEquivalent` — `TerminalView` does not. So with the
+keyboard in a surface:
+- Ghostty never sees **Cmd+Up/Down** (its default `jump_to_prompt`); the menu's
+  Cycle projects takes them.
+- Monaco never sees **Cmd+[ / Cmd+]** (outdent/indent) or **Cmd+L** (expand line
+  selection); the monitors take them for workstream cycling and the address bar.
+- **Cmd+1-9** switch tabs from inside both.
+The alternative — let the focused surface keep a chord and act only when focus is
+elsewhere — makes the app chords stop working exactly where the keyboard spends
+nearly all its time (the agent's terminal), which is worse than the loss. It has
+not been changed; if it is, `KeyMonitorGate` is where a focused-surface input
+would go, and the menu items would need moving to a monitor to be gated at all.
+
 **`HelpView.swift` is the list to reconcile against.** It is the one a user can
 read, and every other list here has drifted from it at least once — this section
 and README's table were both missing Cmd+N, Cmd+Shift+N and Cmd+comma, and this
