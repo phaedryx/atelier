@@ -146,6 +146,47 @@ final class WorktreeHeadWatcherTests: XCTestCase {
         watcher.sync(paths: [])
     }
 
+    /// The watch is on a descriptor, and a descriptor outlives the directory it
+    /// was opened on: once the git directory is deleted — a `worktree prune` and
+    /// re-add, a `worktree repair` — the watch reported nothing ever again, and
+    /// `sync` would not replace it because the path still had a source. The next
+    /// `sync` after a delete has to attach to whatever is there now.
+    func testReattachesOnTheNextSyncAfterTheGitDirectoryIsDeleted() throws {
+        let (worktree, _) = try makeWorktree("gamma")
+        let gitDir = URL(fileURLWithPath: worktree).appendingPathComponent(".git")
+        let firedAfterReattach = expectation(description: "a change in the new git directory is reported")
+        firedAfterReattach.assertForOverFulfill = false
+        let armed = ReportedPaths()
+
+        let watcher = Worktree.HeadWatcher(debounce: .milliseconds(50)) { _ in
+            if armed.first != nil {
+                firedAfterReattach.fulfill()
+            }
+        }
+        watcher.sync(paths: [worktree])
+        XCTAssertEqual(watcher.watchedPathsForTesting, [worktree], "the first watch must attach")
+
+        try FileManager.default.removeItem(at: gitDir)
+        let deadline = Date().addingTimeInterval(3)
+        while !watcher.watchedPathsForTesting.isEmpty, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertEqual(watcher.watchedPathsForTesting, [], "the watch on the deleted directory was kept")
+        // Outlast the debounce the deletion scheduled, so a callback it left
+        // behind cannot land after arming and pass the test on its own.
+        Thread.sleep(forTimeInterval: 0.2)
+
+        let (_, newHead) = try makeWorktree("gamma")
+        watcher.sync(paths: [worktree])
+        XCTAssertEqual(watcher.watchedPathsForTesting, [worktree], "the next sync must attach again")
+        armed.append("armed")
+
+        try renameBranch(head: newHead, to: "renamed")
+
+        wait(for: [firedAfterReattach], timeout: 3)
+        watcher.sync(paths: [])
+    }
+
     /// The inverted expectation alone passed trivially if the watch never
     /// attached, so it is paired with a control: a second worktree that stays
     /// watched through the same writes must fire, proving events were flowing.

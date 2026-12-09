@@ -713,6 +713,10 @@ struct ContentView: View {
                 appEnvironment.fetchOrigin(projects: projects)
                 syncWorkstreamNamesFromBranches()
                 sweepRetiredSlots()
+                // Reattaches a watch the HeadWatcher dropped because its git
+                // directory was deleted. Cheap: a set difference on the
+                // watcher's queue, and a no-op for every path still watched.
+                syncHeadWatcher(projects: projects)
             }
             .modifier(UsagePolling(store: usageStore))
     }
