@@ -554,8 +554,16 @@ extension ProcessCompose {
         /// serial sweep of N sockets at `Timeout.local` each would visibly hang
         /// quit. Anything still listening after the cap is left to its own
         /// deadline, which is the situation before this existed.
-        static func stopAllServers(binary: String, timeout: TimeInterval = 3) {
-            let directory = ProcessCompose.PhaseRunner.socketDirectory
+        ///
+        /// - Parameter directory: where to look. Production never passes it.
+        ///   Tests must: under XCTest the default is the `atelier-tests` cache,
+        ///   which every concurrent test host on the machine shares, so a test
+        ///   sweeping the default deleted sibling worktrees' live sockets.
+        static func stopAllServers(
+            binary: String,
+            in directory: URL = ProcessCompose.PhaseRunner.socketDirectory,
+            timeout: TimeInterval = 3
+        ) {
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
             let sockets = names.filter { $0.hasSuffix(".sock") }.map { directory.appendingPathComponent($0).path }
             guard !sockets.isEmpty else { return }
