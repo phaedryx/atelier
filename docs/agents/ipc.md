@@ -1010,6 +1010,21 @@ non-detached distinction itself; a plain `Task` is enough here because this has 
 workstream with no claims, makes the call a genuine no-op, so neither archive path needs a new
 precondition to add it safely.
 
+**A second hook, and it is not the one the paragraph above rules out: a closed terminal tab.**
+An `open_agent_tab` peer that claims a task and then has its tab closed — by the user's `⌘W`, by
+its spawner's `close_tab`, or by its shell exiting — is gone for good, but the workstream lives on,
+so the sweep above never ran and the task stayed claimed for the rest of the session.
+`WorkspaceModel.removeTab` now calls `IPC.Service.releaseTaskClaims(bySurface:)` fire-and-forget
+for every `.terminal` tab it removes, which reverts that surface's claims to pending
+(`TaskStore.releaseClaims(bySurfaceID:)`, case-insensitive for the same lowercased-environment
+reason). This is compatible with the surface-id decision rather than an exception to it: a
+reconnect preserves the surface, which is why peer release must never un-claim, while a closed tab
+*is* the surface ending — nothing can come back on it. It is safe because a terminal tab's agent
+dies with its tab: only the Coding Agent tab is tmux-wrapped, and it is permanent, so `removeTab`
+never removes it. `removeTab` is the hook rather than `TerminalSurfaceCache.removeSurface`, which
+also runs for a respawn of the same surface. No completion notice is posted, the same as the
+workstream sweep.
+
 **`add_task` is the one non-replayable tool in this group, alongside `create_workstream`.**
 Every other tool here is `isSafeToReplay == true` (each tool's `ToolSpec` in `IPCToolRegistry.swift`): a same-surface
 replay of `claim_task`/`complete_task`/`fail_task` is a defined no-op, a different-surface replay
@@ -1035,8 +1050,8 @@ were considered and declined, not overlooked:
 - **No approval gate.** Restated from above: nothing here executes code, spawns a process, or
   touches the user's files or git state. Adding one needs a reason that survives the comparison
   to the two existing ungated groups, not just "it's new."
-- **No claim TTL or heartbeat.** A claim lives until `complete_task`, `fail_task`, or the owning
-  workstream is torn down. A time-based expiry needs a policy for "how long is too long" that
+- **No claim TTL or heartbeat.** A claim lives until `complete_task`, `fail_task`, the claimer's
+  terminal tab closing, or the owning workstream being torn down. A time-based expiry needs a policy for "how long is too long" that
   nothing in the reported incident calls for, and risks yanking a claim out from under a peer
   doing genuinely slow work.
 - **No task deletion or editing.** `add_task` creates; nothing removes a completed or failed

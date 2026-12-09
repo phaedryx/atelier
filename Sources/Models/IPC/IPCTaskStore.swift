@@ -287,6 +287,35 @@ extension IPC {
             return reverted
         }
 
+        /// Reverts every task claimed by `surfaceID` to pending, for a terminal
+        /// tab that has closed — which ends the agent in it, so its claims can
+        /// never be finished.
+        ///
+        /// **This is not the peer-release hook ipc.md rules out.** A reconnect
+        /// re-registers under a new peer id on the *same* surface, which is why
+        /// ownership is keyed by surface and why `Service.release(peerID:)` must
+        /// never un-claim. A closed tab is the surface itself ending; nothing can
+        /// come back on it. Case-insensitive for the reason
+        /// `releaseClaims(inWorkstreamID:)` gives: the claim holds
+        /// `ATELIER_SURFACE_ID` lowercased, the tab hands over `uuidString`.
+        func releaseClaims(bySurfaceID surfaceID: String) -> [ProjectTask] {
+            var reverted: [ProjectTask] = []
+            for (project, tasks) in tasksByProject {
+                for (path, task) in tasks {
+                    guard case let .claimed(claimer, _, _) = task.state,
+                          claimer.caseInsensitiveCompare(surfaceID) == .orderedSame
+                    else {
+                        continue
+                    }
+                    var updated = task
+                    updated.state = .pending
+                    tasksByProject[project]?[path] = updated
+                    reverted.append(updated)
+                }
+            }
+            return reverted
+        }
+
         func cleanup() {
             tasksByProject.removeAll()
         }

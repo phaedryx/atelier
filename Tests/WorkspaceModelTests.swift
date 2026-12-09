@@ -34,6 +34,36 @@ final class WorkspaceModelTests: XCTestCase {
         XCTAssertEqual(model.activeTab, .terminal(id))
     }
 
+    /// Every way a terminal tab closes — the user's ⌘W, `close_tab`, its shell
+    /// exiting, a reconcile — goes through `removeTab`, and a closed terminal
+    /// tab takes its agent with it (only the Coding Agent tab is tmux-wrapped,
+    /// and it is permanent). So a task that agent claimed reverts to pending
+    /// here; it used to stay claimed until the whole workstream was archived.
+    func testClosingATerminalTabReleasesTheTaskClaimsOfItsSurface() async throws {
+        let model = makeModel()
+        let surface = model.addTerminal()
+        let project = "/repos/close-tab-\(UUID().uuidString)"
+        let tasks = await IPC.Service.shared.tasks
+        _ = try await tasks.add(projectDirectory: project, path: "audit/1", name: "n", content: "x", tags: [], createdBySurfaceID: nil)
+        _ = try await tasks.claim(
+            projectDirectory: project,
+            path: "audit/1",
+            surfaceID: surface.uuidString.lowercased(),
+            workstreamID: model.workstreamID.uuidString.lowercased()
+        )
+
+        XCTAssertTrue(model.removeTab(.terminal(surface)))
+
+        // Released fire-and-forget, so wait for it rather than racing it.
+        let deadline = Date().addingTimeInterval(2)
+        var state = await tasks.all(projectDirectory: project, pathPrefix: nil, tags: []).first?.state
+        while state != .pending, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            state = await tasks.all(projectDirectory: project, pathPrefix: nil, tags: []).first?.state
+        }
+        XCTAssertEqual(state, .pending)
+    }
+
     func testInstanceIDsAreStableAndDistinctPerKind() {
         let workstreamID = UUID()
         let model = makeModel(workstreamID: workstreamID)

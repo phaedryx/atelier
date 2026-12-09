@@ -235,4 +235,10 @@ extension IPC.Service {
     func releaseTaskClaims(inWorkstream workstreamID: UUID) async {
         _ = await tasks.releaseClaims(inWorkstreamID: workstreamID.uuidString)
     }
+
+    /// Called fire-and-forget from `WorkspaceModel.removeTab` when a terminal
+    /// tab closes; see `TaskStore.releaseClaims(bySurfaceID:)`.
+    func releaseTaskClaims(bySurface surfaceID: UUID) async {
+        _ = await tasks.releaseClaims(bySurfaceID: surfaceID.uuidString)
+    }
 }
