@@ -203,18 +203,13 @@ extension Workstream {
         static func tmuxWrapped(
             _ command: String,
             tmuxPath: String?,
-            projectName: String,
-            workstreamName: String,
+            workstreamID: UUID,
             environmentVars: [String: String]
         ) -> String {
             guard let tmuxPath else { return command }
             return TmuxSession.wrapCommand(
                 tmuxPath: tmuxPath,
-                sessionName: TmuxSession.sessionName(
-                    project: projectName,
-                    workstream: workstreamName,
-                    role: "agent"
-                ),
+                sessionName: TmuxSession.sessionName(workstreamID: workstreamID, role: "agent"),
                 command: command,
                 environmentVars: environmentVars,
                 respawnOnExit: true

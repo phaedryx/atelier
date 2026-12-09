@@ -12,8 +12,34 @@ enum TmuxSession {
         AppConstants.cacheDirectory.appendingPathComponent("tmux-stderr.log").path
     }
 
-    /// Build a deterministic session name from project, workstream, and role.
-    static func sessionName(project: String, workstream: String, role: String) -> String {
+    /// The session a workstream's `role` (`agent` or `run`) runs in, keyed on the
+    /// workstream's id and nothing else.
+    ///
+    /// It was built from the project and workstream *names*, and both change:
+    /// `Workstream.name` follows the branch, so a `git branch -m` renamed it, and
+    /// `Project.name` is renamable in the sidebar. The name was fixed at spawn
+    /// and archive killed by the current one, so after a rename purge missed
+    /// both sessions and the dev stack ran on through `worktree remove --force`.
+    /// And `sanitize` folded `.` into `-`, so `feat.x` and `feat-x` — or two
+    /// projects of one name — shared a session, which `new-session -A` attaches
+    /// to: the second workstream's Coding Agent opened on the first one's agent.
+    ///
+    /// The cost is readability from an external terminal: `tmux -L atelier
+    /// list-sessions` now shows ids. Do not put a name back in alongside the id
+    /// to help — a renamable component is the bug.
+    static func sessionName(workstreamID: UUID, role: String) -> String {
+        "\(AppConstants.appID)/\(workstreamID.uuidString.lowercased())/\(role)"
+    }
+
+    /// The name-keyed spelling sessions had before `sessionName(workstreamID:role:)`.
+    ///
+    /// Only for killing: a session started by an older build can still be alive
+    /// when the workstream is archived, because the server survives a crash or a
+    /// force quit (an ordinary quit runs `killAllSessions`). Best-effort by
+    /// construction — it needs the names as they were at spawn, and the current
+    /// ones are all there is — so it catches the unrenamed case and nothing more.
+    /// It can go once no build that spawned name-keyed sessions is in use.
+    static func legacySessionName(project: String, workstream: String, role: String) -> String {
         "\(AppConstants.appID)/\(sanitize(project))/\(sanitize(workstream))/\(role)"
     }
 
@@ -128,15 +154,19 @@ enum TmuxSession {
         )
     }
 
-    /// Kill the agent tmux session for a workstream.
-    static func killWorkstreamSessions(tmuxPath: String, project: String, workstream: String) {
+    /// Kill both of a workstream's sessions.
+    ///
+    /// `projectName`/`workstreamName` are the current names, used only to reach a
+    /// session an older build started under `legacySessionName`.
+    static func killWorkstreamSessions(tmuxPath: String, workstreamID: UUID, projectName: String, workstreamName: String) {
         // Both roles. This killed only `agent`, so an archived workstream left
         // its `run` session — and with it the whole dev stack — alive forever:
         // nothing else names that session except `stopRun`, which archive does
         // not call, so the processes outlived their own worktree and kept
         // holding its ports until the app quit.
-        killSession(tmuxPath: tmuxPath, sessionName: sessionName(project: project, workstream: workstream, role: "agent"))
-        killRunSession(tmuxPath: tmuxPath, project: project, workstream: workstream)
+        killSession(tmuxPath: tmuxPath, sessionName: sessionName(workstreamID: workstreamID, role: "agent"))
+        killSession(tmuxPath: tmuxPath, sessionName: legacySessionName(project: projectName, workstream: workstreamName, role: "agent"))
+        killRunSession(tmuxPath: tmuxPath, workstreamID: workstreamID, projectName: projectName, workstreamName: workstreamName)
     }
 
     /// Kill just the dev-server session.
@@ -145,8 +175,9 @@ enum TmuxSession {
     /// before the worktree is removed: a live `execute` stack during dispose
     /// means two process-compose runs over one project, and `git worktree
     /// remove --force` then deletes the tree from under the running one.
-    static func killRunSession(tmuxPath: String, project: String, workstream: String) {
-        killSession(tmuxPath: tmuxPath, sessionName: sessionName(project: project, workstream: workstream, role: "run"))
+    static func killRunSession(tmuxPath: String, workstreamID: UUID, projectName: String, workstreamName: String) {
+        killSession(tmuxPath: tmuxPath, sessionName: sessionName(workstreamID: workstreamID, role: "run"))
+        killSession(tmuxPath: tmuxPath, sessionName: legacySessionName(project: projectName, workstream: workstreamName, role: "run"))
     }
 
     /// Kill the entire tmux server on the atelier socket.

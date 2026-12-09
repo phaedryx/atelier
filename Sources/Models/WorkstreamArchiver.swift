@@ -33,7 +33,9 @@ extension Workstream {
                 let wsName = ws.name
                 Task.detached {
                     if let tmuxPath {
-                        TmuxSession.killWorkstreamSessions(tmuxPath: tmuxPath, project: projName, workstream: wsName)
+                        TmuxSession.killWorkstreamSessions(
+                            tmuxPath: tmuxPath, workstreamID: workstreamID, projectName: projName, workstreamName: wsName
+                        )
                     }
                 }
             }
@@ -106,7 +108,7 @@ extension Workstream {
         ) {
             var project = project
             let projectName = project.name
-            let workstreamNames = project.workstreams.map(\.name)
+            let workstreamKeys = project.workstreams.map { (id: $0.id, name: $0.name) }
             // Over a snapshot of the ids: `remove` drops each one from
             // `project.workstreams` as it goes.
             for workstreamID in project.workstreams.map(\.id) {
@@ -130,15 +132,15 @@ extension Workstream {
                     agentStateTracker: agentStateTracker
                 )
             }
-            guard let tmuxPath, !workstreamNames.isEmpty else { return }
+            guard let tmuxPath, !workstreamKeys.isEmpty else { return }
             // One queue, one thread, the kills serialized on it — rather than
             // `Task.detached`, which is the cooperative pool the paragraph above
-            // is about. The names were snapshotted before the loop, because
+            // is about. The ids were snapshotted before the loop, because
             // `remove` has emptied `project.workstreams` by now.
             DispatchQueue.global(qos: .utility).async {
-                for workstreamName in workstreamNames {
+                for key in workstreamKeys {
                     TmuxSession.killWorkstreamSessions(
-                        tmuxPath: tmuxPath, project: projectName, workstream: workstreamName
+                        tmuxPath: tmuxPath, workstreamID: key.id, projectName: projectName, workstreamName: key.name
                     )
                 }
             }
@@ -426,7 +428,9 @@ extension Workstream {
                     // `git worktree remove --force`, which deletes the tree under
                     // it.
                     if let tmuxPath {
-                        TmuxSession.killRunSession(tmuxPath: tmuxPath, project: projName, workstream: wsName)
+                        TmuxSession.killRunSession(
+                            tmuxPath: tmuxPath, workstreamID: workstreamID, projectName: projName, workstreamName: wsName
+                        )
                     }
                     await Initialization.Runner.shared.cancel(
                         for: workstreamID,
@@ -513,7 +517,9 @@ extension Workstream {
                             }
                             Git.Operations.fetchDefaultBranch(at: projectDir)
                             if let tmuxPath {
-                                TmuxSession.killWorkstreamSessions(tmuxPath: tmuxPath, project: projName, workstream: wsName)
+                                TmuxSession.killWorkstreamSessions(
+                                    tmuxPath: tmuxPath, workstreamID: workstreamID, projectName: projName, workstreamName: wsName
+                                )
                             }
                             // Clean up the agent launch script for this workstream.
                             try? FileManager.default.removeItem(atPath: AppConstants.agentScriptPath(for: workstreamID))

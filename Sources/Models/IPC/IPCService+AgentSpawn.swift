@@ -445,7 +445,7 @@ extension IPC.Service {
     /// about recovering the session across a relaunch, a question that only
     /// arises after this one has run.
     private nonisolated func codingAgentCommand(
-        target: Workstream.Launcher.Target,
+        target _: Workstream.Launcher.Target,
         launched: Workstream.Launcher.Launched,
         prompt: String,
         claudePath: String,
@@ -483,8 +483,7 @@ extension IPC.Service {
         let command = Workstream.AgentCommand.tmuxWrapped(
             fresh,
             tmuxPath: inputs.tmuxPath,
-            projectName: target.projectName,
-            workstreamName: launched.name,
+            workstreamID: launched.workstreamID,
             environmentVars: environment
         )
 
