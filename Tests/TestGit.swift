@@ -36,7 +36,18 @@ enum TestGit {
     ) -> Result? {
         let process = Process()
         let stdout = Pipe()
-        let stderr = Pipe()
+        // stderr goes to a file, not a second pipe: draining two pipes in turn
+        // deadlocks when git fills the one not being read (clone and fetch
+        // write progress there), and a file never fills.
+        let errURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("testgit-\(UUID().uuidString).stderr")
+        FileManager.default.createFile(atPath: errURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: errURL) }
+        guard let stderr = try? FileHandle(forWritingTo: errURL) else {
+            XCTFail("could not open a stderr file for git", file: file, line: line)
+            return nil
+        }
+        defer { try? stderr.close() }
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = args
         process.currentDirectoryURL = directory
@@ -48,11 +59,9 @@ enum TestGit {
             XCTFail("could not launch git \(args.joined(separator: " ")): \(error)", file: file, line: line)
             return nil
         }
-        // Drain both before waiting, so a chatty command cannot fill a pipe and
-        // block on it.
         let out = stdout.fileHandleForReading.readDataToEndOfFile()
-        let err = stderr.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        let err = (try? Data(contentsOf: errURL)) ?? Data()
         let result = Result(
             status: process.terminationStatus,
             stdout: (String(data: out, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
