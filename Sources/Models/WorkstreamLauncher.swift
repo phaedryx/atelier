@@ -106,7 +106,11 @@ extension Workstream {
                 case let .nameInUse(name):
                     "A workstream named \(name) already exists in this project. Choose another name, or omit the name to have one generated."
                 case let .worktreeCreationFailed(name):
-                    "git worktree add failed for \(name). The branch may already be checked out in another worktree."
+                    // Both causes, because the second is the one a fresh project hits:
+                    // `BaseBranchSetting` defaults to `main`, and in a `master`-only
+                    // repository there is nothing to cut from — which this used to
+                    // blame on a checkout that did not exist.
+                    "git worktree add failed for \(name). The base branch chosen in Atelier's Settings → General may not exist in this repository, or the branch may already be checked out in another worktree."
                 }
             }
         }
@@ -390,7 +394,11 @@ extension Workstream {
             inFlightSlots[target.projectID, default: []].insert(slot)
             defer { inFlightSlots[target.projectID]?.remove(slot) }
 
-            let workstream = Workstream(
+            let branch = switch source {
+            case .newBranch: name
+            case let .existingRemoteBranch(branch): branch
+            }
+            var workstream = Workstream(
                 name: name,
                 worktreePath: nil,
                 bypassPermissions: bypassPermissions,
@@ -398,6 +406,9 @@ extension Workstream {
                 slot: slot,
                 group: group
             )
+            // On the row from the start, so purge can tell this branch from one
+            // checked out in the worktree later. See `Archiver.branchToDelete`.
+            workstream.createdBranch = branch
             logger.warning("[Atelier] Launcher: creating \(name, privacy: .public) in \(target.projectName, privacy: .public)")
 
             NotificationCenter.default.post(
@@ -412,12 +423,18 @@ extension Workstream {
 
             let checkout = target.checkout
             let projectName = target.projectName
-            let worktreePath = await withCheckedContinuation { continuation in
+            let (worktreePath, branchPreexisted) = await withCheckedContinuation { continuation in
                 // Off the main thread for the same reason `ProjectSidebar` does
                 // it: `createWorktree` checks out a whole tree, and it runs under
                 // `ProcessRunner.Timeout.userCommand` rather than a short one.
                 DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(returning: createWorktree(source, checkout, projectName, name))
+                    // Before the worktree is added, which creates the branch when
+                    // it did not exist. Asked here rather than inside the
+                    // creator so the record does not depend on which of the two
+                    // operations ran: either can land on a local branch the user
+                    // already had, and purge must not delete that one.
+                    let preexisted = Git.Operations.localBranchExists(branch, at: checkout)
+                    continuation.resume(returning: (createWorktree(source, checkout, projectName, name), preexisted))
                 }
             }
 
@@ -438,10 +455,16 @@ extension Workstream {
             // `Initialization.Runner`. It is also what makes the workstream
             // renderable, since `renderableWorkstreamID` requires a usable path
             // — which is why `beforeReady` runs above it and not below.
+            var readyInfo: [String: Any] = ["workstreamID": workstream.id, "worktreePath": worktreePath]
+            // Absent when the probe could not answer, which `ContentView` records
+            // as nil and purge reads as "keep it unless a remote holds it".
+            if let branchPreexisted {
+                readyInfo["branchIsPreexisting"] = branchPreexisted
+            }
             NotificationCenter.default.post(
                 name: .workstreamWorktreeReady,
                 object: nil,
-                userInfo: ["workstreamID": workstream.id, "worktreePath": worktreePath]
+                userInfo: readyInfo
             )
             logger.warning("[Atelier] Launcher: \(name, privacy: .public) ready at \(worktreePath, privacy: .public)")
 
@@ -489,7 +512,9 @@ extension Workstream {
             let retired = projectList?.items.first { $0.id == projectID }?.retiredSlots
             let slot = retired?[Workstream.Slot.key(for: worktreePath)]
                 ?? allocateSlot(projectID: projectID, fallback: nil)
-            let workstream = Workstream(name: name, worktreePath: nil, slot: slot)
+            var workstream = Workstream(name: name, worktreePath: nil, slot: slot)
+            // The tree was the user's, and so is the branch it is on.
+            workstream.branchPreexisted = true
             logger.warning("[Atelier] Launcher: adopting \(name, privacy: .public) at \(worktreePath, privacy: .public)")
 
             NotificationCenter.default.post(

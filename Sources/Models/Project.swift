@@ -32,6 +32,27 @@ struct Workstream: Identifiable, Hashable, Codable {
     /// color, a hand edit) decodes fine and reads back as no group, costing the
     /// color rather than the workstream.
     private var groupName: String?
+    /// The branch this workstream was created for — the requested name for a new
+    /// branch, the remote's name for an existing one — or nil for an adopted
+    /// worktree, which was not created for any branch, and for every workstream
+    /// saved before the field existed.
+    ///
+    /// Purge compares it with the branch the worktree is on *at purge time*:
+    /// the agent or the user can check out another branch in the workstream,
+    /// and that one is not Atelier's to delete. See
+    /// `Workstream.Archiver.branchToDelete`.
+    var createdBranch: String?
+    /// Whether `createdBranch` already existed as a local branch before the
+    /// workstream — a requested name that matched one, which `createWorktree`'s
+    /// `-b`-less fallback checks out, or a remote branch the container's bare
+    /// clone already copied into `refs/heads` — and true for an adopted
+    /// worktree. Nil when the probe could not answer.
+    ///
+    /// Two optionals rather than one so "the probe failed" and "saved before
+    /// either field existed" stay apart: the first keeps the branch, the second
+    /// is purged the way every such workstream always was, because changing who
+    /// loses a branch on upgrade is not these fields' business.
+    var branchPreexisted: Bool?
 
     init(name: String, displayName: String? = nil, worktreePath: String? = nil, bypassPermissions: Bool = false, id: UUID = UUID(), lastAccessedAt: Date = Date(), shortcutStoryID: Int? = nil, slot: Int? = nil, group: Group? = nil) {
         self.id = id
@@ -53,6 +74,7 @@ struct Workstream: Identifiable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, displayName, worktreePath, bypassPermissions, lastAccessedAt, shortcutStoryID, slot
+        case createdBranch, branchPreexisted
         case groupName = "group"
     }
 

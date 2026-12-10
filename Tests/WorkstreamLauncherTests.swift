@@ -642,6 +642,113 @@ final class WorkstreamLauncherTests: XCTestCase {
         XCTAssertEqual(recorder.events[1].userInfo["worktreeIsPreexisting"] as? Bool, true)
     }
 
+    /// An adopted worktree's branch was the user's before Atelier saw it, so
+    /// purge must not `branch -D` it.
+    @MainActor
+    func testAdoptRecordsThatTheBranchWasNotAteliers() {
+        let recorder = Recorder()
+
+        Workstream.Launcher.shared.adopt(
+            projectID: UUID(),
+            name: "feat-b",
+            worktreePath: "/repos/app/feat-b"
+        )
+
+        let posted = recorder.events[0].userInfo["workstream"] as? Workstream
+        XCTAssertEqual(posted?.branchPreexisted, true)
+        XCTAssertNil(posted?.createdBranch, "adoption creates no branch")
+    }
+
+    /// A requested name matching a local branch adopts it — `createWorktree`'s
+    /// `-b`-less fallback, which stays. What changes is that the launch says so,
+    /// so purge does not delete a branch Atelier never made.
+    @MainActor
+    func testALaunchOntoAnExistingLocalBranchSaysTheBranchPreexisted() async throws {
+        let repo = try makeRepositoryWithBranch("existing")
+        let launcher = makeLauncher([project(directory: repo.path)])
+        let recorder = Recorder()
+
+        _ = try await launcher.launch(
+            in: target(launcher, projectDirectory: repo.path),
+            requestedName: "existing",
+            createWorktree: { _, _, _, name in "\(repo.path)/\(name)" }
+        )
+
+        XCTAssertEqual(recorder.events[1].userInfo["branchIsPreexisting"] as? Bool, true)
+    }
+
+    @MainActor
+    func testALaunchOfANewBranchSaysTheBranchDidNotPreexist() async throws {
+        let repo = try makeRepositoryWithBranch("existing")
+        let launcher = makeLauncher([project(directory: repo.path)])
+        let recorder = Recorder()
+
+        _ = try await launcher.launch(
+            in: target(launcher, projectDirectory: repo.path),
+            requestedName: "brand-new",
+            createWorktree: { _, _, _, name in "\(repo.path)/\(name)" }
+        )
+
+        XCTAssertEqual(recorder.events[1].userInfo["branchIsPreexisting"] as? Bool, false)
+    }
+
+    /// The branch is recorded on the row itself, at creation, so purge can tell
+    /// it from a branch checked out in the worktree later.
+    @MainActor
+    func testALaunchRecordsTheBranchItIsFor() async throws {
+        let launcher = makeLauncher([project(directory: "/repos/app")])
+        let recorder = Recorder()
+
+        _ = try await launcher.launch(
+            in: target(launcher, projectDirectory: "/repos/app"),
+            requestedName: "feat-ipc",
+            createWorktree: { _, _, _, name in "/repos/app/\(name)" }
+        )
+
+        XCTAssertEqual((recorder.events[0].userInfo["workstream"] as? Workstream)?.createdBranch, "feat-ipc")
+    }
+
+    /// For a remote branch the branch is the source's, not the label's.
+    @MainActor
+    func testALaunchOfARemoteBranchRecordsThatBranchRatherThanTheName() async throws {
+        let launcher = makeLauncher([project(directory: "/repos/app")])
+        let recorder = Recorder()
+
+        _ = try await launcher.launch(
+            in: target(launcher, projectDirectory: "/repos/app"),
+            requestedName: "adopt-renovate",
+            source: .existingRemoteBranch("renovate/npm-foo-1.x"),
+            createWorktree: { _, _, _, _ in "/repos/app/adopt-renovate" }
+        )
+
+        XCTAssertEqual(
+            (recorder.events[0].userInfo["workstream"] as? Workstream)?.createdBranch,
+            "renovate/npm-foo-1.x"
+        )
+    }
+
+    private func makeRepositoryWithBranch(_ branch: String) throws -> URL {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: repo) }
+        for args in [
+            ["init", "-q", "-b", "main"],
+            ["-c", "user.email=t@t", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "init"],
+            ["branch", branch],
+        ] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = args
+            process.currentDirectoryURL = repo
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, "git \(args.joined(separator: " "))")
+        }
+        return repo
+    }
+
     /// A launch must *not* carry it, or `ContentView` would skip initialization
     /// for the worktree it just created — the case the flag exists to leave
     /// alone.

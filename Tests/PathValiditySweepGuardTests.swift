@@ -6,6 +6,38 @@ import XCTest
 
 @MainActor
 final class PathValiditySweepGuardTests: XCTestCase {
+    /// The sweep's probes block their thread for a git child's whole life, so
+    /// they go to `probeQueue` rather than the cooperative pool — and the queue is
+    /// bounded, so a project with a dozen worktrees does not run a dozen at once.
+    /// Measured with work that blocks, the way a `ProcessRunner` capture does.
+    nonisolated func testProbeQueueRunsAtMostFourProbesAtOnce() async {
+        final class Peak: @unchecked Sendable {
+            private let lock = NSLock()
+            private var running = 0
+            private(set) var peak = 0
+            func enter() {
+                lock.lock(); running += 1; peak = max(peak, running); lock.unlock()
+            }
+
+            func leave() {
+                lock.lock(); running -= 1; lock.unlock()
+            }
+        }
+        let peak = Peak()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0 ..< 16 {
+                group.addTask {
+                    await AppEnvironment.onProbeQueue {
+                        peak.enter()
+                        Thread.sleep(forTimeInterval: 0.05)
+                        peak.leave()
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(peak.peak, 4)
+    }
+
     /// Nothing in flight: the ordinary case, every 15 seconds.
     func testAdmitsASweepWhenNoneIsInFlight() {
         XCTAssertTrue(AppEnvironment.admitsPathValiditySweep(inFlightSince: nil))

@@ -156,7 +156,9 @@ enum BareRepoClone {
         }
 
         // 1. The git database itself.
-        let cloned = run(["clone", "--bare", remote, ".bare"], in: path, cancellation: cancellation)
+        // `--` because the remote is typed by the user: one beginning with `-` was
+        // read as an option, and `--upload-pack=<cmd>` runs `<cmd>`.
+        let cloned = run(["clone", "--bare", "--", remote, ".bare"], in: path, cancellation: cancellation)
         guard cloned.ok else { return abort(cloned.message) }
 
         // 2. Point the container at it, so git commands work from the container

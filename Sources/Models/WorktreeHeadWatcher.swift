@@ -110,8 +110,23 @@ extension Worktree {
                 eventMask: [.write, .rename, .delete],
                 queue: queue
             )
-            source.setEventHandler { [weak self] in
-                self?.scheduleNotify(for: worktreePath)
+            source.setEventHandler { [weak self, weak source] in
+                guard let self else { return }
+                // A descriptor outlives the directory it was opened on. Once the
+                // git directory is deleted or moved — `worktree prune` then a
+                // re-add, `worktree repair` — this watch would report nothing
+                // ever again, and `sync` would not replace it because the path
+                // still had a source. Drop it, so the next `sync` attaches to
+                // whatever is there now. The deletion itself goes unreported —
+                // the debounced notify re-checks membership — which leaves it to
+                // the 15s poll, as it was before any of this.
+                if let source, !source.data.isDisjoint(with: [.delete, .rename]),
+                   sources[worktreePath] === source
+                {
+                    sources.removeValue(forKey: worktreePath)
+                    source.cancel()
+                }
+                scheduleNotify(for: worktreePath)
             }
             source.setCancelHandler {
                 close(descriptor)

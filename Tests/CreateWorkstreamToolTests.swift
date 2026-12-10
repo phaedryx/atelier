@@ -515,8 +515,7 @@ final class AgentCommandTmuxWrappingTests: XCTestCase {
             Workstream.AgentCommand.tmuxWrapped(
                 command,
                 tmuxPath: nil,
-                projectName: "app",
-                workstreamName: "bold-crimson-parser",
+                workstreamID: UUID(),
                 environmentVars: [:]
             ),
             command
@@ -528,24 +527,37 @@ final class AgentCommandTmuxWrappingTests: XCTestCase {
     /// lands in the session `TmuxSession.sessionName(role: "agent")` names — the
     /// one the Coding Agent tab would have used and the one archiving kills.
     func test_withTmux_theSessionIsTheWorkstreamsAgentSession() {
+        let id = UUID()
         let wrapped = Workstream.AgentCommand.tmuxWrapped(
             command,
             tmuxPath: "/opt/homebrew/bin/tmux",
-            projectName: "app",
-            workstreamName: "bold-crimson-parser",
+            workstreamID: id,
             environmentVars: [:]
         )
-        let expected = TmuxSession.sessionName(
-            project: "app",
-            workstream: "bold-crimson-parser",
-            role: "agent"
-        )
+        let expected = TmuxSession.sessionName(workstreamID: id, role: "agent")
 
         XCTAssertNotEqual(wrapped, command, "tmux mode on must wrap the command")
         XCTAssertTrue(
             wrapped.contains(expected),
             "expected the workstream's agent session \(expected) in: \(wrapped)"
         )
+    }
+
+    /// Two workstreams must never share an agent session: `new-session -A`
+    /// *attaches* to one that exists, so the second workstream's Coding Agent
+    /// would open on the first one's agent. Names sanitized `.`→`-`, so
+    /// `feat.x` and `feat-x` in one project collided. The session is keyed on
+    /// the id now, so a name cannot reach it at all.
+    func test_twoWorkstreams_getDifferentSessions() {
+        func wrap(_ id: UUID) -> String {
+            Workstream.AgentCommand.tmuxWrapped(
+                command,
+                tmuxPath: "/opt/homebrew/bin/tmux",
+                workstreamID: id,
+                environmentVars: [:]
+            )
+        }
+        XCTAssertNotEqual(wrap(UUID()), wrap(UUID()))
     }
 
     func test_inheritedGroup_isTheCallersCurrentGroup() {

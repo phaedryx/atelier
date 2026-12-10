@@ -852,9 +852,9 @@ final class GitOperationsTests: XCTestCase {
         XCTAssertEqual(Git.Operations.hasBranchCommits(at: worktree.path, projectPath: repoDir.path), true)
     }
 
-    /// A repository with no upstream configured is not a probe failure — every
-    /// branch that has never been pushed looks like this — so it must report a
-    /// definite answer, not "unknown".
+    /// A repository with no remote at all is not a probe failure, so it must
+    /// report a definite answer, not "unknown" — and that answer is "unpushed",
+    /// because there is nowhere its commits could be recovered from.
     func testHasUnpushedCommitsWithNoUpstreamReportsTrueWhenThereAreCommits() throws {
         let repoDir = tempDir.appendingPathComponent("unpushed-no-upstream")
         try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
@@ -863,6 +863,50 @@ final class GitOperationsTests: XCTestCase {
                            "commit", "--allow-empty", "-m", "init"], in: repoDir))
 
         XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: repoDir.path), true)
+    }
+
+    /// With no remote, a branch cut from another local branch holds nothing a
+    /// purge would lose until it gets a commit of its own: the commits under it
+    /// are still on the branch it was cut from. Asking only about remotes
+    /// reported every one of them as unpushed, so an untouched workstream in a
+    /// repository with no remote-tracking refs always said "Purge Anyway".
+    ///
+    /// The commit afterwards is what proves the current branch is excluded from
+    /// `--branches`: if it were not, its own commit would be "on a branch" and
+    /// this would answer false.
+    func testHasUnpushedCommitsCountsOnlyWhatNoOtherBranchHolds() throws {
+        let repoDir = tempDir.appendingPathComponent("unpushed-local-base")
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        XCTAssertTrue(git(["init", "-b", "main"], in: repoDir))
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "init"], in: repoDir))
+        let worktree = tempDir.appendingPathComponent("unpushed-local-feature")
+        XCTAssertTrue(git(["worktree", "add", "-q", "-b", "feature", worktree.path], in: repoDir))
+
+        XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: worktree.path), false)
+
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "mine"], in: worktree))
+        XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: worktree.path), true)
+    }
+
+    /// Whether every commit on a local branch is reachable from some remote —
+    /// what lets purge delete a pre-existing branch without losing anything.
+    func testBranchIsOnRemotes() throws {
+        let remote = tempDir.appendingPathComponent("on-remotes-origin")
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        XCTAssertTrue(git(["init", "-b", "main"], in: remote))
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "init"], in: remote))
+        let local = tempDir.appendingPathComponent("on-remotes-clone")
+        XCTAssertTrue(git(["clone", remote.path, local.path], in: tempDir))
+
+        XCTAssertEqual(Git.Operations.branchIsOnRemotes("main", at: local.path), true)
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "ahead"], in: local))
+        XCTAssertEqual(Git.Operations.branchIsOnRemotes("main", at: local.path), false)
+        XCTAssertNil(Git.Operations.branchIsOnRemotes("no-such-branch", at: local.path))
+        XCTAssertNil(Git.Operations.branchIsOnRemotes("main", at: tempDir.path))
     }
 
     /// The ordinary "nothing to push" case: a branch that is up to date with its
@@ -884,9 +928,8 @@ final class GitOperationsTests: XCTestCase {
         XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: local.path), true)
     }
 
-    /// Neither `git log @{upstream}..HEAD` nor its no-upstream fallback,
-    /// `git log --oneline -1`, can answer for a directory that is not a
-    /// repository at all — both exit non-zero — so this must not read as
+    /// `rev-list HEAD --not --remotes` cannot answer for a directory that is
+    /// not a repository at all — it exits non-zero — so this must not read as
     /// "nothing unpushed", the same rule `hasUncommittedChanges` follows.
     func testHasUnpushedCommitsSaysItCouldNotTellRatherThanNothingToPush() throws {
         let plainDir = tempDir.appendingPathComponent("not-a-repo-unpushed")
@@ -896,9 +939,8 @@ final class GitOperationsTests: XCTestCase {
     }
 
     /// A repository that exists but has never had a commit made in it is the one
-    /// case where both the `@{upstream}..HEAD` probe and its `git log --oneline
-    /// -1` fallback fail for the same non-zero-exit reason a genuine probe
-    /// failure would. It is indistinguishable from that failure here, so it is
+    /// case where the probe fails for the same non-zero-exit reason a genuine
+    /// probe failure would — `HEAD` does not resolve. It is indistinguishable from that failure here, so it is
     /// reported as unknown rather than as "nothing to push" — this used to
     /// answer `false` with full confidence.
     func testHasUnpushedCommitsOnARepositoryWithNoCommitsAtAllReportsUnknown() throws {
@@ -2153,6 +2195,94 @@ final class GitOperationsTests: XCTestCase {
             outcome.gitFailure,
             "git has forgotten this worktree, so its failure is expected and is not the verdict"
         )
+    }
+
+    /// `git worktree lock` is the user saying "do not remove this", and git
+    /// honours it: one `--force` refuses a locked worktree. The filesystem
+    /// fallback below it used to delete the directory anyway.
+    func testRemoveWorktreeRespectsALock() throws {
+        let container = try makeBareContainer(named: "bare-project")
+        let checkout = container.appendingPathComponent("main")
+        git(["worktree", "add", "-q", "feature", "-b", "feature"], in: checkout)
+        let feature = checkout.appendingPathComponent("feature")
+        git(["worktree", "lock", feature.path], in: checkout)
+
+        let outcome = Git.Operations.removeWorktree(projectPath: checkout.path, worktreePath: feature.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: feature.path), "a locked worktree must survive")
+        XCTAssertNotNil(outcome.gitFailure)
+    }
+
+    /// A directory git does not know that is *another* repository — a clone the
+    /// user made inside the checkout — is not a forgotten worktree of this one.
+    /// Only a `.git` file pointing into this repository's `worktrees/` makes the
+    /// filesystem fallback safe.
+    func testRemoveWorktreeRefusesADirectoryBelongingToAnotherRepository() throws {
+        let container = try makeBareContainer(named: "bare-project")
+        let checkout = container.appendingPathComponent("main")
+        let foreign = checkout.appendingPathComponent("vendor-clone")
+        try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: true)
+        git(["init", "-q", "-b", "vendor"], in: foreign)
+        let file = foreign.appendingPathComponent("keep-me.txt")
+        try "theirs".write(to: file, atomically: true, encoding: .utf8)
+
+        let outcome = Git.Operations.removeWorktree(projectPath: checkout.path, worktreePath: foreign.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "another repository must survive")
+        XCTAssertNotNil(outcome.gitFailure)
+    }
+
+    /// The forgotten worktree the fallback exists for: `.git` still names this
+    /// repository's `worktrees/` entry, which `worktree prune` has dropped.
+    func testRemoveWorktreeDeletesAForgottenWorktreeOfThisRepository() throws {
+        let container = try makeBareContainer(named: "bare-project")
+        let checkout = container.appendingPathComponent("main")
+        git(["worktree", "add", "-q", "feature", "-b", "feature"], in: checkout)
+        let feature = checkout.appendingPathComponent("feature")
+        let commonDir = container.appendingPathComponent(".bare")
+        try FileManager.default.removeItem(at: commonDir.appendingPathComponent("worktrees/feature"))
+
+        let outcome = Git.Operations.removeWorktree(projectPath: checkout.path, worktreePath: feature.path)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: feature.path))
+        XCTAssertNil(outcome.gitFailure)
+    }
+
+    /// What an interrupted removal leaves: `git worktree remove` deletes the
+    /// work tree before its admin entry, so the directory has lost its `.git`
+    /// while `worktree list` still names it. git refuses it every time
+    /// ("'.git' does not exist"), so the fallback is the only way it goes.
+    func testRemoveWorktreeDeletesAHalfRemovedWorktreeGitStillLists() throws {
+        let container = try makeBareContainer(named: "bare-project")
+        let checkout = container.appendingPathComponent("main")
+        git(["worktree", "add", "-q", "feature", "-b", "feature"], in: checkout)
+        let feature = checkout.appendingPathComponent("feature")
+        try FileManager.default.removeItem(at: feature.appendingPathComponent(".git"))
+        XCTAssertTrue(
+            Git.Operations.registeredWorktrees(at: checkout.path)?
+                .contains { $0.path.canonicalPath == feature.path.canonicalPath } == true,
+            "precondition: git still lists the half-removed worktree"
+        )
+
+        let outcome = Git.Operations.removeWorktree(projectPath: checkout.path, worktreePath: feature.path)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: feature.path))
+        XCTAssertNil(outcome.gitFailure)
+    }
+
+    /// Equality was the only containment check: a target that *encloses* the
+    /// project directory is not equal to it, and `removeItem` took the project
+    /// with it.
+    func testRemoveWorktreeRefusesADirectoryThatContainsTheProject() throws {
+        let outer = tempDir.appendingPathComponent("outer")
+        let repoDir = outer.appendingPathComponent("main-repo")
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        git(["init", "-q"], in: repoDir)
+
+        let outcome = Git.Operations.removeWorktree(projectPath: repoDir.path, worktreePath: outer.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: repoDir.path), "the project must survive")
+        XCTAssertNotNil(outcome.gitFailure)
     }
 
     // MARK: - Helpers

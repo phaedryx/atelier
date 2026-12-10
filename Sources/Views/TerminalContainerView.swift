@@ -609,8 +609,7 @@ struct TerminalContainerView: View {
             finalCommand = Workstream.AgentCommand.tmuxWrapped(
                 cmd,
                 tmuxPath: tmuxPath,
-                projectName: projectName,
-                workstreamName: workstreamName,
+                workstreamID: workstreamID,
                 environmentVars: envVars
             )
             intermediates.append(finalCommand)
@@ -1523,11 +1522,7 @@ struct TerminalContainerView: View {
         let tmux: ProcessCompose.RunSession.TmuxContext? = if useTmux, let tmuxPath = appEnv.toolStatus.tmux.path {
             ProcessCompose.RunSession.TmuxContext(
                 path: tmuxPath,
-                sessionName: TmuxSession.sessionName(
-                    project: projectName,
-                    workstream: workstreamName,
-                    role: "run"
-                )
+                sessionName: TmuxSession.sessionName(workstreamID: workstreamID, role: "run")
             )
         } else {
             nil

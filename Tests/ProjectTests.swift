@@ -333,6 +333,39 @@ final class ProjectTests: XCTestCase {
         XCTAssertEqual(kept.map { String(decoding: $0, as: UTF8.self) }, json)
     }
 
+    /// The nested case. A workstream is decoded element by element *inside*
+    /// `Project.init(from:)`, so its drop never reached `loadArray`'s count —
+    /// the project decoded, the top-level array was "complete", and nothing was
+    /// preserved. The next save then erased the workstream for good.
+    func testProjectStoreKeepsTheOriginalBlobWhenOneWorkstreamCouldNotBeRead() {
+        let json = """
+        [{
+          "id": "\(UUID().uuidString)",
+          "name": "one",
+          "directory": "/one",
+          "lastAccessedAt": 0,
+          "workstreams": [
+            {
+              "id": "\(UUID().uuidString)",
+              "name": "dev",
+              "bypassPermissions": false,
+              "lastAccessedAt": 0
+            },
+            { "name": "no id, not a workstream" }
+          ]
+        }]
+        """
+        testDefaults.set(Data(json.utf8), forKey: "atelier.projects")
+
+        let loaded = ProjectStore.load(defaults: testDefaults)
+        XCTAssertEqual(loaded.first?.workstreams.map(\.name), ["dev"], "the readable workstream must still load")
+
+        ProjectStore.save(loaded, defaults: testDefaults)
+
+        let kept = testDefaults.data(forKey: "atelier.projects" + LossyStore.unreadableKeySuffix)
+        XCTAssertEqual(kept.map { String(decoding: $0, as: UTF8.self) }, json)
+    }
+
     /// A blob that reads cleanly must not leave a copy behind.
     func testProjectStoreKeepsNoBlobWhenEverythingReads() {
         ProjectStore.save([Project(name: "one", directory: "/one")], defaults: testDefaults)
@@ -738,6 +771,26 @@ final class ProjectTests: XCTestCase {
         """
         let decoded = try JSONDecoder().decode(Workstream.self, from: Data(json.utf8))
         XCTAssertNil(decoded.shortcutStoryID)
+    }
+
+    /// Every workstream saved before the field reads as unrecorded, which purge
+    /// treats the way it always did. See `Archiver.branchToDelete`.
+    func testWorkstreamWithoutCreatedBranchDecodesToNil() throws {
+        let json = """
+        { "id": "\(UUID().uuidString)", "name": "old", "bypassPermissions": false, "lastAccessedAt": 0 }
+        """
+        let decoded = try JSONDecoder().decode(Workstream.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.createdBranch)
+        XCTAssertNil(decoded.branchPreexisted)
+    }
+
+    func testCreatedBranchRoundTrips() throws {
+        var original = Workstream(name: "label-differs")
+        original.createdBranch = "renovate/npm-foo-1.x"
+        original.branchPreexisted = false
+        let decoded = try JSONDecoder().decode(Workstream.self, from: JSONEncoder().encode(original))
+        XCTAssertEqual(decoded.createdBranch, "renovate/npm-foo-1.x")
+        XCTAssertEqual(decoded.branchPreexisted, false)
     }
 
     func testShortcutStoryIDRoundTrips() throws {

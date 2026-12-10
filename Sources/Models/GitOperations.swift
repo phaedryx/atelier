@@ -1068,10 +1068,11 @@ extension Git {
             // git's default `branch.autoSetupMerge` would then set the new branch's
             // upstream to `origin/<base>` — a different name from the branch itself.
             // That breaks a bare `git push` in the workstream's terminal under the
-            // default `push.default=simple`, and quietly weakens the purge guard:
-            // `hasUnpushedCommits` reads `@{upstream}..HEAD`, which is empty for a
-            // workstream that has not committed yet. `pushCurrentBranch` passes `-u`,
-            // so the app's own push sets the upstream when there is something to push.
+            // default `push.default=simple`. The purge guard does not depend on an
+            // upstream either way — `hasUnpushedCommits` asks what no remote has —
+            // so the branch this makes is untracked until pushed. `pushCurrentBranch`
+            // passes `-u`, so the app's own push sets the upstream when there is
+            // something to push.
             let result = runOnWholeTree(
                 args: ["worktree", "add", "--no-track", "-b", branchName, worktreeDir.path, startPoint],
                 in: projectPath
@@ -1315,6 +1316,18 @@ extension Git {
                     resolvedProject
                 )))
             }
+            // Equality alone let a target that *encloses* the project through: it
+            // is not the project directory, and `removeItem` took the project
+            // with it.
+            guard !resolvedProject.hasPrefix(resolvedWorktree.hasSuffix("/") ? resolvedWorktree : resolvedWorktree + "/") else {
+                logger.error(
+                    "[Atelier] Refusing to remove \(resolvedWorktree, privacy: .public): it contains the project directory \(resolvedProject, privacy: .public)"
+                )
+                return .failure(.refusing(command, String(
+                    format: NSLocalizedString("Refusing to remove %1$@: it contains the project directory %2$@.", comment: "removeWorktree refusal"),
+                    resolvedWorktree, resolvedProject
+                )))
+            }
 
             /// Whether the root `args` reports is `worktreePath` itself, rather than
             /// some enclosing directory. Every git probe below answers for the
@@ -1362,6 +1375,17 @@ extension Git {
                 in: projectPath
             )
 
+            // When git refused, the filesystem fallback below runs only for a
+            // directory git has genuinely forgotten and that is ours to forget.
+            if case let .failure(failure) = gitOutcome,
+               let refusal = forgottenWorktreeRefusal(
+                   worktreePath: worktreePath, resolvedWorktree: resolvedWorktree,
+                   projectPath: projectPath, command: command, gitFailure: failure
+               )
+            {
+                return .failure(refusal)
+            }
+
             // Clean up empty directories
             var removalError: Error?
             do {
@@ -1393,6 +1417,81 @@ extension Git {
                 worktreeDir.path,
                 removalError?.localizedDescription ?? NSLocalizedString("git reported success but the directory remains.", comment: "removeWorktree unexplained survivor")
             )))
+        }
+
+        /// Why the filesystem fallback in `removeWorktree` must not delete
+        /// `worktreePath` after git refused it — or nil when it may.
+        ///
+        /// The fallback exists for one case: a worktree git has already forgotten,
+        /// which `worktree remove` fails on every time and which nothing else ever
+        /// cleans up. It used to run after *every* refusal, which overruled git
+        /// exactly when git was right to refuse:
+        ///
+        /// - **A worktree git still knows** refused for a reason — `git worktree
+        ///   lock` is the user saying "keep this", and one `--force` honours it.
+        ///   So a path `worktree list` still names keeps git's verdict.
+        /// - **A directory whose `.git` belongs elsewhere** — another clone, or a
+        ///   worktree of another repository, sitting where an orphan was expected —
+        ///   is not ours. A `.git` *file* naming this repository's
+        ///   `<common-dir>/worktrees/` is what a forgotten worktree looks like;
+        ///   anything else with a `.git` is refused.
+        ///
+        /// A directory with **no** `.git` at all is still removed, registered or
+        /// not. That is what an interrupted removal leaves, it is the case
+        /// `purgeOrphanWorktree`'s tests pin, and the caller's guards above (project directory,
+        /// containment, protected branch, bare repository) have already run.
+        /// Anything this cannot establish — `worktree list` or the common dir not
+        /// answering — refuses: the fallback is a `removeItem`.
+        private static func forgottenWorktreeRefusal(
+            worktreePath: String,
+            resolvedWorktree: String,
+            projectPath: String,
+            command: String,
+            gitFailure: Git.Failure
+        ) -> Git.Failure? {
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: worktreePath) else { return nil }
+
+            // First, and ahead of the registration check: `git worktree remove`
+            // deletes the work tree before its admin entry, so an interrupted
+            // removal leaves a directory with no `.git` that `worktree list`
+            // still names — and that git then refuses every time ("'.git' does
+            // not exist"). Asking registration first stranded it for good.
+            let dotGit = URL(fileURLWithPath: worktreePath).appendingPathComponent(".git")
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: dotGit.path, isDirectory: &isDirectory) else { return nil }
+
+            guard let registrations = registeredWorktrees(at: projectPath) else { return gitFailure }
+            if registrations.contains(where: { $0.path.canonicalPath == resolvedWorktree }) {
+                logger.error(
+                    "[Atelier] git refused to remove registered worktree \(resolvedWorktree, privacy: .public); leaving it in place"
+                )
+                return gitFailure
+            }
+
+            let foreign = Git.Failure.refusing(command, String(
+                format: NSLocalizedString("Refusing to remove %@: it is not a worktree of this repository.", comment: "removeWorktree refusal"),
+                resolvedWorktree
+            ))
+            guard !isDirectory.boolValue,
+                  let contents = try? String(contentsOf: dotGit, encoding: .utf8),
+                  let line = contents.split(separator: "\n").first(where: { $0.hasPrefix("gitdir:") }),
+                  let commonDir = run(args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], in: projectPath)?
+                  .trimmingCharacters(in: .whitespacesAndNewlines), !commonDir.isEmpty
+            else {
+                logger.error("[Atelier] Refusing to remove \(resolvedWorktree, privacy: .public): its .git is not this repository's")
+                return foreign
+            }
+            let gitdir = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+            let gitdirPath = gitdir.hasPrefix("/")
+                ? gitdir
+                : URL(fileURLWithPath: worktreePath).appendingPathComponent(gitdir).path
+            let worktreesRoot = URL(fileURLWithPath: commonDir).appendingPathComponent("worktrees").path.canonicalPath + "/"
+            guard gitdirPath.canonicalPath.hasPrefix(worktreesRoot) else {
+                logger.error("[Atelier] Refusing to remove \(resolvedWorktree, privacy: .public): its .git names \(gitdirPath, privacy: .public)")
+                return foreign
+            }
+            return nil
         }
 
         /// Whether a worktree has uncommitted changes (staged, unstaged, or untracked
@@ -1530,25 +1629,56 @@ extension Git {
             }
         }
 
-        /// Whether the current branch holds commits not yet pushed to its
-        /// upstream — or `nil` when the probe could not run.
+        /// Whether the current branch holds commits no remote has — or `nil` when
+        /// the probe could not run.
+        ///
+        /// The question is "reachable from `HEAD` and from no remote-tracking
+        /// ref", one `rev-list`, with no upstream involved. It used to ask
+        /// `@{upstream}..HEAD` and, when that failed for want of an upstream, fall
+        /// back to "is there any commit at all" — and `createWorktree` gives every
+        /// branch it makes **no** upstream (`--no-track`, see
+        /// `docs/agents/worktrees.md`), so a workstream nobody had touched always
+        /// answered `true` from the base commit it was cut from. Purge then said
+        /// "Purge Anyway" every time, and the tab bar offered Push on empty
+        /// branches. Asking about remotes rather than an upstream covers both a
+        /// tracked branch (its upstream is one of those refs) and an untracked one.
+        ///
+        /// **And not on any other local branch.** A repository with no remote has
+        /// no remote-tracking refs, so `--not --remotes` alone counted every
+        /// commit, and an untouched workstream there — cut from a local `main` —
+        /// still said "Purge Anyway". What purge destroys is this one branch ref;
+        /// a commit another local branch also holds survives it. So the question
+        /// is "what does only this branch hold", which is the same answer for a
+        /// pushed branch and the right one without a remote. The current branch
+        /// is excluded from `--branches` by name, or it would hold its own
+        /// commits; a detached HEAD has no name and excludes nothing.
+        ///
+        /// Still `true` for a repository's only branch with no remote — nothing
+        /// else holds those commits. It deliberately does not compare against the
+        /// base branch — that would add a third `defaultBranch` comparison site to
+        /// the all-or-none rule in `docs/agents/worktrees.md`. The tab bar's Push
+        /// action reads this too, and is offered only when a remote exists; a
+        /// branch whose commits sit unpushed on *another* local branch is not
+        /// offered Push, which is the rare case this costs.
         ///
         /// Mirrors `hasUncommittedChanges` above: `purgeWarning` gates the same
         /// last-warning-before-`--force` on this, so a probe that could not look
-        /// must not answer "no". A branch with no upstream configured is *not*
-        /// a probe failure — `git log @{upstream}..HEAD` exits non-zero for
-        /// exactly that reason on every branch that has never been pushed — so
-        /// this only reports `nil` when the fallback, `git log --oneline -1`,
-        /// also fails to answer. Git missing or the call timing out fails both
-        /// probes identically, which is what makes that the honest signal; a
-        /// truly empty repository (no commits at all) hits the same branch and
-        /// is reported as unknown rather than "nothing to push", which is the
-        /// same fail-closed trade the rest of this change makes.
+        /// must not answer "no". Git missing, a timeout, a directory that is not a
+        /// repository and an unborn `HEAD` (no commits at all) all make `rev-list`
+        /// exit non-zero, and all report `nil` — the same fail-closed trade the rest
+        /// of the purge guard makes.
         static func hasUnpushedCommits(at path: String) -> Bool? {
-            guard let output = run(args: ["log", "@{upstream}..HEAD", "--oneline"], in: path) else {
-                // No upstream set means everything is unpushed (if there are commits).
-                guard let commits = run(args: ["log", "--oneline", "-1"], in: path) else { return nil }
-                return !commits.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // `symbolic-ref` exits non-zero on a detached HEAD, which is not a
+            // failure here: there is no branch name to exclude.
+            let branch = run(args: ["symbolic-ref", "-q", "--short", "HEAD"], in: path)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // `--exclude` binds to the `--branches` right after it, and only to it.
+            let otherBranches = (branch.map { ["--exclude=\($0)"] } ?? []) + ["--branches"]
+            guard let output = run(
+                args: ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"] + otherBranches,
+                in: path
+            ) else {
+                return nil
             }
             return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
@@ -1864,6 +1994,26 @@ extension Git {
             guard let raw = run(args: ["rev-parse", "--abbrev-ref", "HEAD"], in: path)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
             return raw == "HEAD" ? nil : raw
+        }
+
+        /// Whether `refs/heads/<name>` exists — or nil when `path` is not a
+        /// repository git could read, which is not the same as "no".
+        static func localBranchExists(_ name: String, at path: String) -> Bool? {
+            guard run(args: ["rev-parse", "--git-dir"], in: path) != nil else { return nil }
+            return run(args: ["rev-parse", "--verify", "--quiet", "refs/heads/\(name)"], in: path) != nil
+        }
+
+        /// Whether every commit on local branch `name` is reachable from some
+        /// remote-tracking ref — so deleting the branch loses nothing — or nil when
+        /// git could not answer (no such branch, not a repository).
+        ///
+        /// With no remote at all nothing is reachable from one, so a branch with
+        /// any commit answers false: there is nowhere to recover it from.
+        static func branchIsOnRemotes(_ name: String, at path: String) -> Bool? {
+            guard let output = run(
+                args: ["rev-list", "-n", "1", "refs/heads/\(name)", "--not", "--remotes"], in: path
+            ) else { return nil }
+            return output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
 
         /// Delete a local branch by name.

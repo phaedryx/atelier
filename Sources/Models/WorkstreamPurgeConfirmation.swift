@@ -237,6 +237,10 @@ extension Workstream {
         @Published private(set) var target: Target?
         @Published private(set) var warning: String?
 
+        /// The probe that produced `warning`, kept with the target so `perform`
+        /// can ask the same question again at the moment of the click.
+        private var probe: (@Sendable () -> String?)?
+
         /// The warning probe `confirm` has in flight, or nil.
         ///
         /// Stored for two things that are one mechanism. `cancel()` has to stop
@@ -246,6 +250,35 @@ extension Workstream {
         /// await, since `confirm` no longer publishes anything by the time it
         /// returns.
         private(set) var pendingWarning: Task<Void, Never>?
+
+        /// `perform`'s re-check, or nil.
+        ///
+        /// Separate from `pendingWarning` because it answers to an alert that
+        /// has already been **accepted**, and nothing that cancels a probe may
+        /// cancel it: SwiftUI writes `isPresented = false` as the alert closes,
+        /// which calls `cancel()`, and a confirm for another target cancels the
+        /// probe before it. Either would otherwise drop a purge the user
+        /// confirmed, silently.
+        private(set) var pendingRecheck: Task<Void, Never>?
+
+        /// The target `pendingWarning` will publish, so a purge that goes ahead
+        /// can stop an alert for the same target from being raised after it.
+        private var pendingTarget: Target?
+
+        /// Whether the alert on screen is a re-ask — a purge the user already
+        /// confirmed once, raised again because the warning changed.
+        private var showingReask = false
+
+        /// One alert at a time, so a re-ask that finds another alert on screen
+        /// waits here, and is raised when that one is answered. It used to be
+        /// dropped, and the user, having confirmed the purge, was told nothing.
+        private struct Reask {
+            let target: Target
+            let warning: String?
+            let probe: @Sendable () -> String?
+        }
+
+        private var deferredReasks: [Reask] = []
 
         private let operations: Operations
 
@@ -318,8 +351,8 @@ extension Workstream {
         /// Compute the warning off the main actor, then publish it **with** the
         /// target.
         ///
-        /// Both warnings spawn git — `status --porcelain`, `log
-        /// @{upstream}..HEAD` and a fallback `log -1` — through `ProcessRunner`,
+        /// Both warnings spawn git — `status --porcelain` and `rev-list HEAD
+        /// --not --remotes` — through `ProcessRunner`,
         /// which blocks its calling thread for the child's whole life. Run on
         /// the main actor, as this was, a large repository froze the whole UI
         /// before the alert had been drawn: the user pressed Purge and the app
@@ -344,15 +377,27 @@ extension Workstream {
             // A second confirmation while the first is still probing: the older
             // answer must not land after the newer one.
             pendingWarning?.cancel()
+            pendingTarget = target
             pendingWarning = Task { [weak self] in
-                let warning = await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        continuation.resume(returning: probe())
-                    }
+                let warning = await Self.run(probe)
+                guard !Task.isCancelled, let self else { return }
+                pendingTarget = nil
+                // A re-ask is on screen only because the alert was free when its
+                // re-check landed. The newer question still wins the alert, but
+                // the re-ask waits rather than vanishing under it.
+                deferShownReask()
+                self.warning = warning
+                self.probe = probe
+                self.target = target
+            }
+        }
+
+        /// A probe, off the main actor and off the cooperative pool — see `present`.
+        private nonisolated static func run(_ probe: @escaping @Sendable () -> String?) async -> String? {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: probe())
                 }
-                guard !Task.isCancelled else { return }
-                self?.warning = warning
-                self?.target = target
             }
         }
 
@@ -361,8 +406,30 @@ extension Workstream {
             // after the user has dismissed it.
             pendingWarning?.cancel()
             pendingWarning = nil
+            pendingTarget = nil
             target = nil
             warning = nil
+            probe = nil
+            showingReask = false
+            // Every alert's dismissal comes through here — SwiftUI writes
+            // `isPresented = false` after a button's action too — so this is
+            // where a re-ask that was waiting for the alert gets it.
+            if !deferredReasks.isEmpty {
+                show(deferredReasks.removeFirst())
+            }
+        }
+
+        private func show(_ reask: Reask) {
+            warning = reask.warning
+            probe = reask.probe
+            target = reask.target
+            showingReask = true
+        }
+
+        private func deferShownReask() {
+            guard showingReask, let target, let probe else { return }
+            deferredReasks.append(Reask(target: target, warning: warning, probe: probe))
+            showingReask = false
         }
 
         // MARK: - Doing
@@ -374,11 +441,82 @@ extension Workstream {
         ///
         /// The target is cleared either way, because the alert is answered
         /// either way.
-        func perform(archiving context: ArchiveContext?, then: (Completion) -> Void) {
+        ///
+        /// **The warning is asked again before anything is destroyed.** It was
+        /// computed when the alert was raised, and the agent in the workstream
+        /// goes on writing while the user reads it; the purge then goes straight
+        /// to `worktree remove --force`. So the same probe runs once more, off
+        /// the main actor, and when its answer differs from the one the user
+        /// accepted the alert is raised again with the new warning instead of
+        /// purging. That narrows the window to the probe's own length rather than
+        /// the user's reading time; it cannot close it, and nothing short of
+        /// stopping the agent first could. See `pendingRecheck` for why the
+        /// re-check is not cancellable.
+        ///
+        /// That makes `context` and `then` outlive the click by the probe's
+        /// length, which `ArchiveContext`'s doc warns about for a captured
+        /// `Binding`. It holds here because every caller's binding is over
+        /// reference storage — `ContentView`'s `$projectList.items` on a
+        /// `@StateObject`, and the sidebar's `$projects`, a binding to that same
+        /// storage — and the post-purge closures read `projects` and `selection`
+        /// through it, not a copy. A caller passing a binding over a value copy
+        /// would have the purge written into an array nobody reads.
+        func perform(archiving context: ArchiveContext?, then: @escaping (Completion) -> Void) {
             guard let target else { return }
+            let accepted = warning
+            let probe = probe
             self.target = nil
             warning = nil
+            self.probe = nil
+            showingReask = false
 
+            guard let probe else {
+                execute(target, archiving: context, then: then)
+                return
+            }
+            pendingRecheck = Task { [weak self] in
+                let current = await Self.run(probe)
+                guard let self else { return }
+                guard current == accepted else {
+                    let reask = Reask(target: target, warning: current, probe: probe)
+                    // Another confirmation has the alert by now: that one stands,
+                    // and this waits for it. (One still probing defers this in
+                    // turn when it lands — see `present`.)
+                    guard self.target == nil else {
+                        logger.notice("Purge warning changed since the alert was raised; asking again once the open alert is answered")
+                        deferredReasks.append(reask)
+                        return
+                    }
+                    logger.notice("Purge warning changed since the alert was raised; asking again")
+                    show(reask)
+                    return
+                }
+                withdrawAlerts(for: target)
+                execute(target, archiving: context, then: then)
+            }
+        }
+
+        /// Anything still offering to purge `target`, which is about to be
+        /// purged: an alert raised for it again while the re-check ran, a probe
+        /// about to raise one, a re-ask waiting for the alert. Cleared directly
+        /// rather than through `cancel()`, which would also hand the alert to a
+        /// waiting re-ask before SwiftUI has closed this one.
+        private func withdrawAlerts(for target: Target) {
+            if self.target == target {
+                self.target = nil
+                warning = nil
+                probe = nil
+                showingReask = false
+            }
+            if pendingTarget == target {
+                pendingWarning?.cancel()
+                pendingWarning = nil
+                pendingTarget = nil
+            }
+            deferredReasks.removeAll { $0.target == target }
+        }
+
+        private func execute(_ target: Target, archiving context: ArchiveContext?, then: (Completion) -> Void) {
             switch target {
             case let .workstream(id, name):
                 guard let context else {

@@ -554,6 +554,8 @@
 "Refusing to remove %@: that is the project directory, not a worktree of it." = "Refusing to remove %@: that is the project directory, not a worktree of it.";
 "Refusing to remove %1$@: it is the checkout of protected branch %2$@." = "Refusing to remove %1$@: it is the checkout of protected branch %2$@.";
 "Refusing to remove %@: that is the bare repository, not a worktree." = "Refusing to remove %@: that is the bare repository, not a worktree.";
+"Refusing to remove %1$@: it contains the project directory %2$@." = "Refusing to remove %1$@: it contains the project directory %2$@.";
+"Refusing to remove %@: it is not a worktree of this repository." = "Refusing to remove %@: it is not a worktree of this repository.";
 "The worktree directory is still at %1$@: %2$@" = "The worktree directory is still at %1$@: %2$@";
 "git reported success but the directory remains." = "git reported success but the directory remains.";
 

@@ -6,7 +6,7 @@ different ways one ends.
 ### Workstream lifecycle
 1. Creating a workstream: generates name, runs `git worktree add`; `Initialization.Runner` then runs the project's `initialization.yaml` steps in the background
 2. Workspace view: a workstream opens with only Info (Cmd+I) and Agent (Cmd+Return), which are also the only permanent tabs. Every singleton but those two — Changes, Execution, Verification, Whiteboard, and whatever is added next — is opened on demand from the tab bar's quick-add buttons, the command palette, or their toggles, and closes and reorders like terminals/browsers once open. `WorkspaceTabKind.isCloseable` is where that set is declared; do not re-enumerate it here, which is how this sentence came to name three when there were four. `startupWorkspaceTabState` seeds the two permanent tabs and clamps the restored `activeTab` into that list; the seed and the clamp move together, because a saved `.changes` restored onto a strip with no Changes tab renders the pane with nothing selected
-3. Tmux mode: wraps Coding Agent only in `tmux new-session -A`, on a socket named `AppConstants.appID` — so `-L atelier` for a release build and `-L atelier-debug` for a debug one
+3. Tmux mode: wraps Coding Agent only in `tmux new-session -A`, on a socket named `AppConstants.appID` — so `-L atelier` for a release build and `-L atelier-debug` for a debug one. Sessions are named `<appID>/<workstream-id>/<role>` (`TmuxSession.sessionName(workstreamID:role:)`), **never** from the project or workstream name: both are renamable — `Workstream.name` follows the branch — and the name is fixed at spawn while archive kills by the current one, so a rename left the agent and the dev stack running through `worktree remove --force`. Names also collided once sanitized (`feat.x`/`feat-x`), and `-A` attaches rather than failing, so a second workstream opened on the first one's agent. Archive additionally kills the old name-keyed spelling (`legacySessionName`) for sessions an older build left behind
 4. Terminal tabs: close on shell exit (Ctrl+D). Agent respawns.
 5. Ending a workstream: two operations, not one — see below.
 
@@ -21,6 +21,22 @@ in `docs/agents/ipc.md` has the rest of that story. Do not merge them or reroute
 that lives only as `origin/<name>` **succeeds** and produces a worktree named for that branch
 while holding the base branch's code — and its `-b`-less fallback only rescues a *local* branch
 of the name.
+
+**Purge deletes only the branch Atelier cut, and only while the worktree is on it.** That
+fallback, and adoption, land on a branch the user already had, and purge used to `branch -D`
+whatever branch the worktree was on — including one the agent checked out later. Two fields record
+it. `Workstream.createdBranch` is set on the row at launch (the requested name, or the remote's
+branch) and is nil for adoption. `Workstream.branchPreexisted` comes from
+`Git.Operations.localBranchExists`, asked before either worktree operation runs, and is `true` for
+adoption and nil when the probe failed. `Archiver.branchToDelete` deletes the current branch only
+when it equals `createdBranch` and Atelier cut it. A pre-existing or unknown one is kept unless
+`branchIsOnRemotes` says a remote holds every commit on it: `git clone --bare` copies every origin
+branch into `refs/heads`, so in the container layout a branch opened from GitHub always
+"pre-existed", and keeping those stranded one stale branch per remote branch ever opened. The cost
+is that a user's own fully-pushed branch the workstream was created on is deleted locally; the
+remote still has it. Two fields rather than one so a failed probe (kept) and a workstream saved
+before either existed (both nil — deleted, as such workstreams always were) stay apart. The orphan
+purge has no record and still deletes the branch. The fallback itself is unchanged.
 
 `createWorktreeTrackingRemote` fetches the branch, then `worktree add --track -b <branch> <dir>
 origin/<branch>`. **In the `.bare` container layout the `-b` always fails and the fallback is the
@@ -114,6 +130,36 @@ fallback that used to stand there reached `removeWorktree`, `deleteLocalBranch`
 and `dispose` against the user's main checkout. `purgeOrphanWorktree` is the same
 operation for a worktree no workstream owns, with its own `orphanPurgeWarning`.
 
+**`removeWorktree` only overrules git for a worktree git has forgotten.** After `git worktree
+remove --force` it deletes the directory itself, because that is the only thing that ever cleans
+up an orphan. That fallback used to follow *every* refusal. Now a target that canonically
+contains the project directory is refused before git runs (equality was the only check, so a
+parent directory sailed through); a path `git worktree list` still names keeps git's refusal —
+which is what makes `git worktree lock` hold; and a directory with a `.git` that does not point
+into this repository's `<common-dir>/worktrees/` — another clone, another repository's worktree —
+is refused as not ours. A directory with no `.git` at all is still removed, **and that is checked
+before registration**: `git worktree remove` deletes the work tree before its admin entry, so an
+interrupted removal leaves exactly that — no `.git`, still listed — and git refuses it on every
+retry. The orphan tests in `Tests/GitOperationsTests.swift` pin both. See
+`forgottenWorktreeRefusal`.
+
+**No branch is deleted while its worktree survives.** Both purges read the branch name from the
+worktree before removing it, and that name belongs to whatever repository owns the directory. When
+`removeWorktree` refuses it as another clone, `branch -D` of that name in the project would delete
+the user's own same-named branch; any other refusal leaves the branch checked out, where
+`branch -D` fails anyway. `Archiver.removeWorktreeThenBranch` therefore stops at a failed removal.
+
+**The warning is asked twice.** `PurgeConfirmation.present` computes it when the alert is raised,
+and `perform` runs the same probe again when the user clicks, because the agent goes on writing
+while they read and the purge goes straight to `worktree remove --force`. A changed answer raises
+the alert again with the new warning instead of purging. The re-check is its own task
+(`pendingRecheck`), deliberately outside `cancel()`'s reach: SwiftUI writes `isPresented = false`
+as the alert closes, and letting that cancel the re-check made every confirmed purge a no-op. A
+re-ask that finds another alert on screen waits in `deferredReasks` and is raised from `cancel()`,
+which every alert's dismissal reaches; it used to be dropped without a word. A re-check that agrees
+first withdraws anything still offering the same purge — an alert raised for it again meanwhile, a
+probe about to raise one — so nothing is left naming a worktree that is gone.
+
 ### Base branch
 `BaseBranchSetting` (`atelier.baseBranch`, Settings → General) chooses the branch new worktrees
 are cut from: `main`, `master`, `trunk`, `develop`, or `repositoryDefault`, which asks
@@ -143,9 +189,23 @@ does, which this did not change.
 The `--no-track` on that `worktree add` is not decoration. `startPoint` is normally a
 remote-tracking ref, and git's default `branch.autoSetupMerge` would give the new branch an
 upstream of `origin/<base>` — a different name from the branch itself, which makes a bare
-`git push` in the workstream's terminal fail under `push.default=simple` and empties the
-`@{upstream}..HEAD` range `hasUnpushedCommits` guards a purge with. `pushCurrentBranch` passes
-`-u`, so the app's own push still sets an upstream when there is something to push.
+`git push` in the workstream's terminal fail under `push.default=simple`. `pushCurrentBranch`
+passes `-u`, so the app's own push still sets an upstream when there is something to push.
+
+The consequence is that **a workstream branch has no upstream until it is pushed**, so nothing
+that guards a purge may ask about `@{upstream}`. `hasUnpushedCommits` asks `rev-list HEAD --not
+--remotes` — commits no remote-tracking ref reaches — which answers the same for a tracked and an
+untracked branch. It used to read `@{upstream}..HEAD` and, on the failure every such branch
+produces, fall back to "is there any commit at all", which the base commit always satisfied: every
+untouched workstream warned "Purge Anyway" and the tab bar offered Push on an empty branch. It
+also excludes every **other local branch** (`--exclude=<current> --branches`): without a remote
+there are no remote-tracking refs, so remotes alone counted the base commits too, and what a purge
+destroys is one branch ref — a commit another branch holds survives it. The answer is therefore
+"what only this branch holds". A repository's only branch, with no remote, still reports its
+commits; and it is deliberately not compared against the base branch, which would make it a third
+site under the all-or-none rule below.
+`Tests/WorktreeBaseBranchTests.swift` pins this against real `createWorktree` output; a clone,
+which has an upstream, is the one shape `createWorktree` never produces.
 
 **Known limitation, deliberate and unfixed:** **two** comparison sites in `Git.Operations` call
 `defaultBranch(at:)` directly and do *not* consult this setting — `mergeBase` (the Changes tab's

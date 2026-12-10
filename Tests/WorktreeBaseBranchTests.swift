@@ -83,8 +83,7 @@ final class WorktreeBaseBranchTests: XCTestCase {
 
     /// `--no-track`. Cutting from `origin/main` would otherwise hand the new branch an
     /// upstream of a different name, which makes a bare `git push` in the workstream's
-    /// terminal fail under `push.default=simple` and empties the `@{upstream}..HEAD` range
-    /// `hasUnpushedCommits` guards a purge with.
+    /// terminal fail under `push.default=simple`.
     func testWorktreeBranchGetsNoUpstream() throws {
         let origin = try makeOrigin(named: "origin-repo")
         let container = try makeContainerClone(of: origin, named: "app")
@@ -99,6 +98,49 @@ final class WorktreeBaseBranchTests: XCTestCase {
             git(["rev-parse", "--abbrev-ref", "untracked-work@{upstream}"], in: URL(fileURLWithPath: created), mayFail: true),
             "the branch tracks origin/main, which is not its own name"
         )
+    }
+
+    /// The consequence of that `--no-track` for the purge guard. With no upstream,
+    /// `hasUnpushedCommits` used to fall back to "any commit at all", which every branch
+    /// `createWorktree` makes has — the base commit it was cut from — so purging a
+    /// workstream nobody had touched always said "Purge Anyway", and the tab bar offered
+    /// Push on an empty branch. Built from real `createWorktree` output, because a clone
+    /// (which has an upstream) is exactly the shape this function never produces.
+    func testUntouchedWorktreeBranchHasNothingUnpushed() throws {
+        let origin = try makeOrigin(named: "origin-repo")
+        let container = try makeContainerClone(of: origin, named: "app")
+
+        let created = try XCTUnwrap(Git.Operations.createWorktree(
+            projectPath: container.path,
+            projectName: "app",
+            workstreamName: "untouched-work"
+        ))
+
+        XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: created), false)
+
+        try commit("work.txt", in: URL(fileURLWithPath: created))
+        XCTAssertEqual(
+            Git.Operations.hasUnpushedCommits(at: created), true,
+            "a commit made on the branch is reachable from no remote, so it is unpushed"
+        )
+    }
+
+    /// A container with no remote has no `refs/remotes/*` at all, so "not on a
+    /// remote" was every commit, and an untouched workstream there always said
+    /// "Purge Anyway". The base the worktree was cut from is still a local
+    /// branch, which is what makes it safe to purge.
+    func testUntouchedWorktreeBranchHasNothingUnpushedWithoutARemote() throws {
+        let origin = try makeOrigin(named: "origin-repo")
+        let container = try makeContainerClone(of: origin, named: "solo")
+        XCTAssertTrue(git(["remote", "remove", "origin"], in: container))
+
+        let created = try XCTUnwrap(Git.Operations.createWorktree(
+            projectPath: container.path,
+            projectName: "solo",
+            workstreamName: "untouched-work"
+        ))
+
+        XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: created), false)
     }
 
     // MARK: - Fixtures

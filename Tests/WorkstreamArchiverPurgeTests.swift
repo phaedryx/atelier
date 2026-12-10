@@ -158,9 +158,10 @@ final class WorkstreamArchiverPurgeTests: XCTestCase {
     /// without a warning, or the warning becomes noise on every purge and the user
     /// learns to click through it.
     ///
-    /// It has to be a *clone*. `hasUnpushedCommits` treats a missing upstream as
-    /// "everything is unpushed", which is correct and would warn on a standalone
-    /// repository for a reason that has nothing to do with what is being tested.
+    /// It has to be a *clone*, or anything with a remote. `hasUnpushedCommits`
+    /// treats a repository with no remote as "everything is unpushed", which is
+    /// correct and would warn on a standalone repository for a reason that has
+    /// nothing to do with what is being tested.
     func testACleanReadableWorktreePurgesWithoutAWarning() throws {
         let repo = try makeCleanClone()
 
@@ -186,6 +187,102 @@ final class WorkstreamArchiverPurgeTests: XCTestCase {
 
         let orphanWarning = try XCTUnwrap(Workstream.Archiver.orphanPurgeWarning(at: repo.path))
         XCTAssertTrue(orphanWarning.contains("possibly unpushed"), "warning was: \(orphanWarning)")
+    }
+
+    /// Purge `branch -D`s the workstream's branch. That is cleanup for a branch
+    /// Atelier cut, and data loss for one it merely checked out — a local
+    /// branch the requested name happened to match, or an adopted worktree's.
+    /// Which branch purge `branch -D`s, given what the workstream recorded and
+    /// what the worktree is on now. `onRemotes` is asked only when it decides.
+    private func toDelete(
+        current: String?, created: String?, preexisted: Bool?, onRemotes: Bool? = false
+    ) -> String? {
+        Workstream.Archiver.branchToDelete(
+            currentBranch: current, createdBranch: created, branchPreexisted: preexisted,
+            isOnRemotes: { _ in onRemotes }
+        )
+    }
+
+    /// Saved before either field existed: purge does what it always did.
+    func testAnUnrecordedWorkstreamDeletesItsCurrentBranch() {
+        XCTAssertEqual(toDelete(current: "old", created: nil, preexisted: nil), "old")
+    }
+
+    func testABranchAtelierCutIsDeleted() {
+        XCTAssertEqual(toDelete(current: "feat", created: "feat", preexisted: false), "feat")
+    }
+
+    /// The agent checked out one of the user's branches in the workstream.
+    /// That branch is not the one Atelier cut, whatever it is called.
+    func testABranchCheckedOutAfterCreationIsKept() {
+        XCTAssertNil(toDelete(current: "my-long-lived-branch", created: "feat", preexisted: false))
+    }
+
+    /// The pre-existence probe failed at creation. Unknown keeps the branch —
+    /// unless a remote holds all of it, when deleting it loses nothing.
+    func testABranchWhoseOriginIsUnknownIsKeptUnlessARemoteHoldsIt() {
+        XCTAssertNil(toDelete(current: "wip", created: "wip", preexisted: nil, onRemotes: false))
+        XCTAssertNil(toDelete(current: "wip", created: "wip", preexisted: nil, onRemotes: nil))
+        XCTAssertEqual(toDelete(current: "wip", created: "wip", preexisted: nil, onRemotes: true), "wip")
+    }
+
+    /// A pre-existing branch is the user's — except a copy of origin's with
+    /// nothing of its own, which is what `git clone --bare` leaves in
+    /// `refs/heads` for every branch in the container layout. Keeping those
+    /// left one stale branch behind per remote branch ever opened.
+    func testAPreexistingBranchIsKeptUnlessARemoteHoldsAllOfIt() {
+        XCTAssertNil(toDelete(current: "theirs", created: "theirs", preexisted: true, onRemotes: false))
+        XCTAssertEqual(toDelete(current: "fix-123", created: "fix-123", preexisted: true, onRemotes: true), "fix-123")
+    }
+
+    /// An adopted worktree records no created branch: nothing of it is deleted.
+    func testAnAdoptedWorktreesBranchIsKept() {
+        XCTAssertNil(toDelete(current: "theirs", created: nil, preexisted: true, onRemotes: true))
+    }
+
+    func testADetachedHeadDeletesNothing() {
+        XCTAssertNil(toDelete(current: nil, created: "feat", preexisted: false))
+        XCTAssertNil(toDelete(current: nil, created: nil, preexisted: nil))
+    }
+
+    /// The branch name a purge deletes is read from whatever repository owns
+    /// the worktree path. When that is another clone, `removeWorktree` refuses
+    /// it — and the same-named branch in the project must not be deleted on
+    /// the strength of a name read from someone else's repository.
+    func testPurgeKeepsTheProjectsBranchWhenTheWorktreeWasRefusedAsForeign() throws {
+        let project = try makeCleanClone()
+        XCTAssertTrue(runGit(["branch", "feature-x"], in: project))
+        let foreign = project.appendingPathComponent("vendor-clone")
+        try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: true)
+        XCTAssertTrue(runGit(["init", "-q", "-b", "feature-x"], in: foreign))
+        XCTAssertTrue(runGit(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                              "commit", "--allow-empty", "-m", "theirs"], in: foreign))
+        let branchName = Git.Operations.currentBranch(at: foreign.path)
+        XCTAssertEqual(branchName, "feature-x", "precondition")
+
+        Workstream.Archiver.removeWorktreeThenBranch(
+            projectDirectory: project.path, worktreePath: foreign.path, branchName: branchName, caller: "test"
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: foreign.path), "precondition: removal was refused")
+        XCTAssertEqual(
+            Git.Operations.localBranchExists("feature-x", at: project.path), true,
+            "the project's branch was deleted on a name read from another repository"
+        )
+    }
+
+    /// The control: a worktree that does go takes its branch with it.
+    func testPurgeDeletesTheBranchOnceTheWorktreeIsGone() throws {
+        let project = try makeCleanClone()
+        let worktree = project.deletingLastPathComponent().appendingPathComponent("feature-y")
+        XCTAssertTrue(runGit(["worktree", "add", "-q", "-b", "feature-y", worktree.path], in: project))
+
+        Workstream.Archiver.removeWorktreeThenBranch(
+            projectDirectory: project.path, worktreePath: worktree.path, branchName: "feature-y", caller: "test"
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktree.path))
+        XCTAssertEqual(Git.Operations.localBranchExists("feature-y", at: project.path), false)
     }
 
     private func makeNonRepositoryDirectory() throws -> URL {
