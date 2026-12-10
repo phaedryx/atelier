@@ -225,7 +225,7 @@ final class DefaultCommandsTests: XCTestCase {
         XCTAssertEqual(reached.count, SettingsPane.allCases.count)
     }
 
-    /// Destructive, and one fuzzy match from "Archive Workstream" — so what it
+    /// Destructive, and one fuzzy match from "Remove Workstream" — so what it
     /// sends matters: `.purgeWorkstream(nil)`, which `ContentView` resolves to
     /// the selection and hands to `confirmPurge`. A command closure is built
     /// once and can never know which workstream is active, and a nil that

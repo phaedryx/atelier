@@ -564,7 +564,7 @@ struct AtelierApp: App {
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
 
-                Button("Archive Workstream") {
+                Button("Remove Workstream") {
                     AppCommandChannel.shared.send(.archiveWorkstream)
                 }
                 .keyboardShortcut("w", modifiers: [.command, .shift])

@@ -50,7 +50,7 @@ extension Workstream {
     /// The Remove alert and its `performRemove` existed twice, in `ContentView`
     /// and `ProjectSidebar`, and the copies had already drifted: only the
     /// sidebar's moved the selection off the workstream it had just removed, so
-    /// ⌘⇧W, the menu's Archive Workstream and the palette — none of which go
+    /// ⌘⇧W, the menu's Remove Workstream and the palette — none of which go
     /// through the sidebar — left `selection` naming a dead id and the detail
     /// pane falling through to `OnboardingView`. Nothing catches that class of
     /// divergence while the same twenty lines live in two files.

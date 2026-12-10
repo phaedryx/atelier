@@ -1421,8 +1421,8 @@ extension IPC.Tool {
 
                 `completed_with_note` is neither success nor failure: it means there was
                 nothing to run, and the detail says why — no initialization.yaml, a file
-                that could not be read, one declaring no steps, or a run an archive
-                stopped. The worktree is usable either way.
+                that could not be read, one declaring no steps, or a run stopped because the
+                workstream was purged. The worktree is usable either way.
                 """,
                 arguments: []
             )

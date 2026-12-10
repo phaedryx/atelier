@@ -44,7 +44,7 @@ project directory, then `execution.process-compose.yml`, and that is the whole o
 it — nothing inside a worktree is read. That is a trust decision rather than a
 convenience: a file outside every work tree cannot have arrived with a clone, so
 Atelier never has to ask you to approve the commands it runs unattended at
-archive. It also means an agent confined to its worktree cannot edit what runs
+purge. It also means an agent confined to its worktree cannot edit what runs
 there. It is the same rule `initialization.yaml` and `verification.yaml` follow.
 
 The `execution.` prefix is what makes a single name safe to demand. A repository
@@ -70,7 +70,7 @@ process-compose up -f ../execution.process-compose.yaml    # from inside a workt
 |-----------|--------------|
 | `prepare` | Before every Start, to completion; a failure stops `execute` |
 | `execute` | The long-lived stack, shown in the Execution tab's process table |
-| `dispose` | Once, when a workstream is archived |
+| `dispose` | Once, when a workstream is purged (Remove never runs it) |
 
 ## A worked example
 

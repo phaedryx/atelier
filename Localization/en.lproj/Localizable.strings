@@ -268,7 +268,7 @@
 "Save (Editor)" = "Save (Editor)";
 "Save As (Editor)" = "Save As (Editor)";
 "Rename workstream" = "Rename workstream";
-"Archive workstream" = "Archive workstream";
+"Remove workstream" = "Remove workstream";
 "Previous workstream" = "Previous workstream";
 "Next workstream" = "Next workstream";
 "Previous project" = "Previous project";
@@ -501,7 +501,6 @@
 "Rerun Initialization" = "Rerun Initialization";
 "Open in External Browser" = "Open in External Browser";
 "Back to Project" = "Back to Project";
-"Archive Workstream" = "Archive Workstream";
 "Command Palette…" = "Command Palette…";
 "Command Palette" = "Command Palette";
 "Type a command…" = "Type a command…";
