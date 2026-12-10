@@ -121,9 +121,6 @@ extension ProcessCompose {
         struct TmuxContext: Equatable {
             let path: String
             let sessionName: String
-            /// `TmuxSession.legacySessionName` under the workstream's current
-            /// names. Only ever killed, never adopted — see `beginRun`.
-            var legacySessionName: String?
         }
 
         /// Everything a run needs that the session cannot know on its own.
@@ -355,15 +352,6 @@ extension ProcessCompose {
             // running the old selection, while `runStarted` flips true and the
             // selection the user just made never starts.
             killRunTmuxSession(alsoKilling: context.tmux)
-            // And the incoming run's name-keyed spelling, which an older build
-            // used. A stack it left behind (a crash or force-quit survivor) is
-            // invisible to the id-keyed `new-session -A` and still holds the
-            // ports this run is about to bind. Killed here and on archive only —
-            // never adopted by `restore`, because a name is exactly what can
-            // point at another workstream's session.
-            if let incoming = context.tmux, let legacy = incoming.legacySessionName {
-                killTmuxSession(incoming.path, legacy)
-            }
             removeSurface(runID)
             tmux = context.tmux
             runStoppedManually = false
