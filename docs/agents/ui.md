@@ -7,6 +7,24 @@ keyboard shortcut tables that have to be reconciled by hand.
 - **Projects/workstreams** stored in UserDefaults (`atelier.projects`), accessed via `ProjectStore`. Wrapped in `ProjectList: ObservableObject` for reference-type semantics.
 - **Settings** use `@AppStorage` (UserDefaults), keyed as `atelier.*`
 - **Terminal surfaces** cached in `TerminalSurfaceCache` (keyed by UUID)
+- **A terminal surface takes the keyboard on attach and nowhere else**
+  (`TerminalFocusPolicy`, `TerminalView.requestFocusOnAttach`).
+  `TerminalSurfaceView.updateNSView` runs on every geometry change and every
+  `surfaceCache` publish — a respawn in *any* workstream, a retry, a verification
+  start — and it used to call `makeFirstResponder` on each, so typing in the
+  palette or a sidebar rename jumped into Claude's input. That loop was also an
+  accidental *retry*, and two things leaned on it, so the attach claim now
+  carries both explicitly: with no window yet (launch, a new workstream) it stays
+  pending and `viewDidMoveToWindow` resolves it; and the palette's dismissal no
+  longer restores the old responder over a claim, or to a terminal a tab switch
+  detached (`CommandPaletteView.shouldRestoreResponder`). A *fresh* container (a
+  tab or workstream switch) claims even from a text field, because a palette
+  command's switch happens while the palette's field has the keyboard; a
+  *replacement* (respawn, retry) yields to one. `isFocused` is `true` for the
+  agent and terminal tabs and `false` for Execution's process-compose terminal,
+  which never claims — do not drop the parameter. An explicit ask — ⌘↩, a sidebar
+  row click — goes through `.focusAgent`, whose receiver claims the agent surface
+  itself, because with Agent already active nothing attaches.
 - **`TerminalView.workstreamID` is a *surface* id**, and only the Coding Agent tab's is also a
   workstream id — every other surface is `derivedUUID(from: workstreamID, salt:)`.
   `.terminalTitleChanged` posts that field and its receiver keys tab titles by surface id, so the
@@ -369,6 +387,34 @@ When adding, removing, or changing keyboard shortcuts:
    (Cmd+1-9, Cmd+L) and `ContentView.commandKeyAction` (Cmd+[/], Cmd+Shift+{/},
    Cmd+W). A chord one of those swallows never reaches a menu item, so adding it
    to the menu alone does nothing.
+7. Both monitors ask **`KeyMonitorGate`** first, and a new monitor must too. The
+   monitors are local, so they see key-downs in sheets, behind alerts and while
+   the palette has focus; acting on all of them is how ⌘W in the New Workstream
+   sheet closed the Execution tab behind it and stopped the dev stack. The gate
+   passes the event through untouched unless it is in the main window with no
+   sheet, no app-modal session, no palette (`CommandPaletteVisibility`, which
+   `ContentView` mirrors because the palette is an overlay no window check
+   sees) and no text field holding the keyboard. That last one is a behaviour
+   change worth knowing: ⌘W, ⌘[/], ⌘{/}, ⌘1-9 and ⌘L do nothing while the
+   sidebar rename or the browser address bar is being edited — including right
+   after ⌘L put the caret there. Press Esc or click out first. Passing ⌘W through is safe only because `CommandGroup(replacing:
+   .saveItem)` removes SwiftUI's File ▸ Close — put that item back and an
+   unclaimed ⌘W closes the app's only window.
+
+**App chords shadow the surfaces' own bindings, knowingly.** A local monitor runs
+before any view, and a menu key equivalent runs before `keyDown` on a view that
+does not override `performKeyEquivalent` — `TerminalView` does not. So with the
+keyboard in a surface:
+- Ghostty never sees **Cmd+Up/Down** (its default `jump_to_prompt`); the menu's
+  Cycle projects takes them.
+- Monaco never sees **Cmd+[ / Cmd+]** (outdent/indent) or **Cmd+L** (expand line
+  selection); the monitors take them for workstream cycling and the address bar.
+- **Cmd+1-9** switch tabs from inside both.
+The alternative — let the focused surface keep a chord and act only when focus is
+elsewhere — makes the app chords stop working exactly where the keyboard spends
+nearly all its time (the agent's terminal), which is worse than the loss. It has
+not been changed; if it is, `KeyMonitorGate` is where a focused-surface input
+would go, and the menu items would need moving to a monitor to be gated at all.
 
 **`HelpView.swift` is the list to reconcile against.** It is the one a user can
 read, and every other list here has drifted from it at least once — this section

@@ -992,6 +992,14 @@ struct TerminalContainerView: View {
             .onReceive(NotificationCenter.default.publisher(for: .focusAgent)) { _ in
                 guard isActive else { return }
                 model.activeTab = .agent
+                // Claimed here, not left to the surface view: it takes the
+                // keyboard only on attach, and when Agent is already the
+                // active tab nothing attaches.
+                DispatchQueue.main.async {
+                    guard let view = surfaceCache.existingSurface(for: claudeID),
+                          let window = view.window else { return }
+                    window.makeFirstResponder(view)
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .runStoredPrompt)) { note in
                 guard isActive else { return }
@@ -2534,7 +2542,12 @@ private struct TerminalSurfaceView: NSViewRepresentable {
             environmentVars: environmentVars
         )
 
-        if terminalView.superview !== container {
+        let isAttaching = terminalView.superview !== container
+        // A container with nothing in it was just made: this representable is
+        // new, which is a tab or workstream switch. One already holding a view
+        // is having its surface replaced underneath it — a respawn or a retry.
+        let isFreshContainer = container.subviews.isEmpty
+        if isAttaching {
             terminalView.removeFromSuperview()
             container.subviews.forEach { $0.removeFromSuperview() }
             container.addSubview(terminalView)
@@ -2555,10 +2568,14 @@ private struct TerminalSurfaceView: NSViewRepresentable {
             terminalView.notifySizeChanged(size)
         }
 
-        if isFocused {
-            DispatchQueue.main.async {
-                terminalView.window?.makeFirstResponder(terminalView)
-            }
+        // Only on attach. `updateNSView` also runs on every geometry change and
+        // every surface-cache publish — a respawn in any workstream, a retry, a
+        // verification start — and claiming on each of those pulled the
+        // keyboard out of the palette or a rename field into the agent's input.
+        // An explicit ask (⌘↩, a sidebar click) goes through `.focusAgent`.
+        // See `TerminalFocusPolicy` for what the claim yields to and retries on.
+        if isAttaching, isFocused {
+            terminalView.requestFocusOnAttach(isFreshContainer: isFreshContainer)
         }
     }
 }
@@ -2596,8 +2613,6 @@ final class TerminalSurfaceCache: ObservableObject {
     var terminalApp: () -> ghostty_app_t? = { TerminalApp.shared.app }
     /// Surface IDs that should respawn when closed (e.g., the agent).
     var respawnableIDs: Set<UUID> = []
-    /// Guards against concurrent respawns for the same surface ID.
-    private var respawning = Set<UUID>()
     /// Surface IDs where creation failed, with the command that was attempted.
     private(set) var failedSurfaces: [UUID: String] = [:]
     /// Tracks when each surface was created, for detecting immediate process death.
@@ -3059,14 +3074,13 @@ final class TerminalSurfaceCache: ObservableObject {
                 return
             }
 
-            guard !respawning.contains(id) else {
-                logger.detailed("Skipping concurrent respawn for surface \(id)")
-                return
-            }
             guard let params = surfaceParams[id],
                   let app = TerminalApp.shared.app else { return }
 
-            respawning.insert(id)
+            // No re-entrancy guard: everything from here to the publish below is
+            // synchronous on the main actor, and the `.terminalSurfaceClosed`
+            // observer hops through a `Task`, so a close fired by `destroy()`
+            // cannot land until this has finished.
             // Free the old surface before the replacement is built.
             // `TerminalView.surfaceRegistry` holds views strongly, keyed by
             // surface pointer, and only `destroy()` removes the entry — so a
@@ -3083,7 +3097,6 @@ final class TerminalSurfaceCache: ObservableObject {
             let newView = TerminalView(app: app, workingDirectory: params.workingDirectory, command: params.command, initialInput: params.initialInput, environmentVars: params.environmentVars)
             register(newView, as: id)
             surfaces[id] = newView
-            respawning.remove(id)
             if newView.surface == nil {
                 logger.error("Respawn failed for surface \(id)")
                 failedSurfaces[id] = params.command ?? "(default shell)"

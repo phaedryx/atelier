@@ -1259,7 +1259,7 @@ struct ProjectSidebar: View {
         addProject(name: name, directory: dirURL.path)
     }
 
-    /// Keep the folder name in step with the URL until the user types their own.
+    /// Keep the directory name in step with the URL until the user types their own.
     private func updateSuggestedCloneDirectoryName(from remote: String) {
         guard !cloneDirectoryNameEdited else { return }
         cloneDirectoryName = BareRepoClone.suggestedDirectoryName(for: remote) ?? ""
@@ -1275,12 +1275,12 @@ struct ProjectSidebar: View {
 
         let directoryName = cloneDirectoryName.trimmingCharacters(in: .whitespaces)
         guard !directoryName.isEmpty else {
-            cloneError = NSLocalizedString("Enter a folder name.", comment: "")
+            cloneError = NSLocalizedString("Enter a directory name.", comment: "")
             return
         }
         guard !directoryName.contains("/"), directoryName != ".", directoryName != ".." else {
             cloneError = NSLocalizedString(
-                "The folder name must be a single directory name.", comment: ""
+                "The directory name must be a single name, not a path.", comment: ""
             )
             return
         }
@@ -1622,7 +1622,7 @@ private struct WorkstreamRow: View {
     }
 
     private var metaSeparator: some View {
-        Text("·")
+        Text(verbatim: "·")
             .foregroundStyle(.quaternary)
             .padding(.horizontal, 3)
     }
@@ -2005,7 +2005,7 @@ private struct CloneRepoSheet: View {
                         }
                     }
 
-                TextField("Folder name", text: $directoryName)
+                TextField("Directory name", text: $directoryName)
                     .textFieldStyle(.roundedBorder)
                     .focused($focusedField, equals: .directoryName)
                     .disabled(isCloning)

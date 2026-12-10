@@ -224,6 +224,11 @@ All user-facing strings MUST use localization. Never hardcode strings directly i
 - **AppKit APIs** (NSOpenPanel, NSAlert, etc.): Use `NSLocalizedString("string", comment: "")`.
 - **String interpolation with Images**: Split into `Text` concatenation. E.g., `(Text("Press ") + Text(Image(systemName: "command")) + Text(" N"))`.
 - **Every new user-facing string** must be added to `Localization/en.lproj/Localizable.strings`.
+  `LocalizationKeysTests` enforces it for non-interpolated literals passed to `Text`, `Button`,
+  `Label`, `.help`, `NSLocalizedString` and the rest, and refuses duplicate keys. It parses the
+  file with `PropertyListSerialization`, so escapes count the way the app reads them: `\u2318` is
+  **not** an escape there (it must be `\U2318`, or just the glyph). Text that is not language —
+  separators, proper names — is `Text(verbatim:)`, not an entry.
 - **The Monaco bundle (`editor/`) is the one carve-out, and it is narrow.** Labels
   registered with Monaco's own APIs — `editor.addAction`'s `label`, a context-menu
   entry — are JavaScript strings inside a Vite bundle that has no access to

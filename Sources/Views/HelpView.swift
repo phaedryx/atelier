@@ -22,27 +22,29 @@ struct HelpView: View {
                 .padding(.bottom, -4)
 
                 VStack(spacing: 6) {
+                    // The names are proper nouns, so verbatim: a locale has
+                    // nothing to translate in them.
                     HStack(spacing: 0) {
                         Text("Forked by ")
                             .foregroundStyle(.tertiary)
-                        Link("Tad Thorley", destination: AppConstants.repositoryURL)
+                        Link(destination: AppConstants.repositoryURL) { Text(verbatim: "Tad Thorley") }
                             .foregroundStyle(.secondary)
                     }
                     VStack(spacing: 2) {
                         HStack(spacing: 0) {
                             Text("based on ")
                                 .foregroundStyle(.tertiary)
-                            Link("Factory Floor", destination: AppConstants.upstreamURL)
+                            Link(destination: AppConstants.upstreamURL) { Text(verbatim: "Factory Floor") }
                                 .foregroundStyle(.secondary)
                             Text(" by ")
                                 .foregroundStyle(.tertiary)
-                            Link("David Poblador i Garcia", destination: AppConstants.upstreamAuthorURL)
+                            Link(destination: AppConstants.upstreamAuthorURL) { Text(verbatim: "David Poblador i Garcia") }
                                 .foregroundStyle(.secondary)
                         }
                         HStack(spacing: 0) {
                             Text("and additional work by ")
                                 .foregroundStyle(.tertiary)
-                            Link("Andrés González", destination: AppConstants.upstreamEnhancerURL)
+                            Link(destination: AppConstants.upstreamEnhancerURL) { Text(verbatim: "Andrés González") }
                                 .foregroundStyle(.secondary)
                         }
                     }

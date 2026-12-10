@@ -289,7 +289,7 @@ private struct ChangesFileLeafRow: View {
                         .foregroundStyle(Color(red: 0.25, green: 0.72, blue: 0.31))
                 }
                 if file.deleted > 0 {
-                    (Text("−") + Text("\(file.deleted)"))
+                    (Text(verbatim: "−") + Text("\(file.deleted)"))
                         .foregroundStyle(Color(red: 0.97, green: 0.32, blue: 0.29))
                 }
             }
