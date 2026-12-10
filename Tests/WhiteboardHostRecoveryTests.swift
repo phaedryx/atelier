@@ -106,11 +106,56 @@ final class WhiteboardHostRecoveryTests: XCTestCase {
         _ = try? await doomed.value
 
         // Measured: WebKit fails the pending call when its process dies, which
-        // is what releases the gate. If a WebKit ever stopped doing that, this
-        // line hangs rather than failing — a wedged gate cannot be cancelled
-        // out of, which is the very bug — and the run's timeout reports it.
+        // is what releases the gate here, well inside its lease. (Were it not
+        // to, the lease would — `test_aWedgedWriterLosesTheGate…` pins that.)
         _ = try await host.serialized { try await host.apply(self.box("after-kill", y: 0)) }
         await waitForDisk(containing: "after-kill")
+    }
+
+    /// A writer whose page call never settles — the page alive, its promise
+    /// never resolving — is a holder nothing else releases. Without a bound on
+    /// the wait, every later write to this board queued behind it for the rest
+    /// of the session, with no `.notReady` and nothing logged. A ticket taken
+    /// and never returned is exactly that writer, with no page needed.
+    func test_aWriterQueuedBehindAWedgedOneIsToldTheBoardIsNotReady() async throws {
+        host.writeWaitTimeout = 0.3
+        _ = try await host.beginWrite() // never returned: the wedged writer
+
+        let started = Date()
+        do {
+            let ticket = try await host.beginWrite()
+            host.endWrite(ticket)
+            XCTFail("a writer queued behind a wedged one was let in")
+        } catch let failure as Whiteboard.Host.WriteFailure {
+            // Retryable: nothing was posted, which is what `.notReady` promises.
+            guard case .notReady = failure else { return XCTFail("\(failure)") }
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    /// The other half: a wedged holder must not keep the board for the session.
+    /// Past its lease its caller has already been told the outcome is unknown,
+    /// so the gate passes on — and the stale holder's own late `endWrite` must
+    /// not then release the writer that took over.
+    func test_aWedgedWriterLosesTheGateOnceItsLeaseRunsOut() async throws {
+        host.writeWaitTimeout = 0.3
+        host.writeLease = 0.5
+        let wedged = try await host.beginWrite()
+        try await Task.sleep(nanoseconds: 800_000_000)
+
+        let next = try await host.beginWrite() // throws if the lease never ran out
+        host.endWrite(wedged) // the stale holder finally returns
+
+        do {
+            let third = try await host.beginWrite()
+            host.endWrite(third)
+            XCTFail("a stale endWrite released the writer that took over")
+        } catch let failure as Whiteboard.Host.WriteFailure {
+            guard case .notReady = failure else { return XCTFail("\(failure)") }
+        }
+        host.endWrite(next)
+        let after = try await host.beginWrite()
+        host.endWrite(after)
     }
 
     /// What quitting does to an edit made in the last 800ms: the page debounces

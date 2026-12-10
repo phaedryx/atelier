@@ -318,10 +318,19 @@ from it stays in Swift. Two reasons, and only the first is obvious:
    Measured: two concurrent unplaced adds came back with identical rects, which breaks the layout
    tool's collision-free claim between calls. `Host.beginWrite`/`endWrite` is a per-board FIFO gate
    that every `WorkspaceActions` whiteboard write and `captureToBoard` hold from their first read to
-   their apply. The caller owns both ends, with `defer` releasing, because a lock taken in
-   `liveState` and released in `apply` would leak on a plan that throws in between. It serializes
-   Atelier's writes, not the user: a stroke landing inside the window can still be overlapped, but
-   it is never lost. Pinned by `WhiteboardConcurrentWriteTests`.
+   their apply (`whiteboard_delete` reads nothing first, and holds it across its apply alone). The
+   caller owns both ends, with `defer` releasing, because a lock taken in `liveState` and released
+   in `apply` would leak on a plan that throws in between. It serializes Atelier's writes, not the
+   user: a stroke landing inside the window can still be overlapped, but it is never lost. Pinned by
+   `WhiteboardConcurrentWriteTests`. **The gate is bounded at both ends, because a page call that
+   never settles while the page lives releases nothing.** Unbounded, one hung write left every later
+   write to that board queued for the session, silently — and queued writers each waiting out
+   readiness in turn crossed the tools' 15s deadline, which tells the agent "do not retry" about a
+   write that never reached the page. So a waiter gives up after `writeWaitTimeout` (4s, which with
+   the 10s readiness wait stays inside 15s) with the retryable `.notReady`, and a holder loses the
+   gate after `writeLease` (15s, when its caller has already been answered). `beginWrite` returns a
+   ticket so a holder returning after its lease cannot release whoever took over. Pinned by the two
+   gate tests in `WhiteboardHostRecoveryTests`, each of which a mutation of its half fails.
 
 **Mermaid is the exception, and it is narrow.** Placement lives in the page there because Swift
 cannot even *validate* a mermaid definition — only `parseMermaidToExcalidraw` can say whether it

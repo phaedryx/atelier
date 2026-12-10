@@ -389,9 +389,26 @@ extension Whiteboard {
             }
         }
 
-        /// Whether a write is between its first read of the page and its apply.
-        private var writing = false
-        private var writeWaiters: [CheckedContinuation<Void, Never>] = []
+        /// The write between its first read of the page and its apply, if any.
+        private var writeHolder: UUID?
+        private var writeWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+        /// Ends `writeHolder`'s claim when it outlives `writeLease`.
+        private var leaseExpiry: Task<Void, Never>?
+
+        /// How long a write waits for the one ahead of it before answering
+        /// `.notReady`. With `readyTimeout` after it, still inside the tools'
+        /// 15s reply deadline — past which the agent is told the outcome is
+        /// unknown and not to retry, for a write that never reached the page.
+        var writeWaitTimeout: TimeInterval = 4
+        /// How long one write may hold the gate. By then its caller has been
+        /// answered (`outcomeUnknown`), so the gate passes on rather than
+        /// waiting for a page call that may never settle.
+        var writeLease: TimeInterval = IPC.ToolSpec.Deadline.immediate
+
+        /// Proof of holding the write gate, handed back to `endWrite`.
+        struct WriteTicket {
+            fileprivate let id: UUID
+        }
 
         /// Starts one write — read, plan, apply — with no other write between.
         ///
@@ -409,35 +426,79 @@ extension Whiteboard {
         /// drew.
         ///
         /// FIFO with hand-off on release. **The caller owns both ends:**
-        /// `await beginWrite()` and then, on the next line,
-        /// `defer { endWrite() }`, so a throw anywhere in between still
+        /// `let ticket = try await beginWrite()` and then, on the next line,
+        /// `defer { endWrite(ticket) }`, so a throw anywhere in between still
         /// releases. That is why it is not taken inside `liveState` and released
         /// inside `apply`: a plan that throws between those two would hold it
         /// forever. Release is synchronous precisely so it can sit in a `defer`.
         /// `serialized` is the closure form, for a caller already inside this
         /// type.
-        func beginWrite() async {
-            if writing {
-                await withCheckedContinuation { writeWaiters.append($0) }
+        ///
+        /// **Bounded at both ends.** A page call that never settles while the
+        /// page stays alive releases nothing, and an unbounded gate turned that
+        /// one hung write into every later write to this board hanging, silently,
+        /// for the session. So a waiter gives up after `writeWaitTimeout` with
+        /// `.notReady` — nothing has been posted, so a retry is safe — and a
+        /// holder loses the gate after `writeLease`. The ticket is what keeps a
+        /// holder that returns after its lease from releasing whoever took over.
+        func beginWrite() async throws -> WriteTicket {
+            let id = UUID()
+            if writeHolder != nil {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    writeWaiters.append((id, continuation))
+                    let wait = writeWaitTimeout
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                        self?.abandonWait(id)
+                    }
+                }
+                // `handOff` made this one the holder before resuming it.
             } else {
-                writing = true
+                writeHolder = id
             }
+            armLease(for: id)
+            return WriteTicket(id: id)
         }
 
         /// Ends the write `beginWrite` started, handing the gate to the next
-        /// writer in line.
-        func endWrite() {
+        /// writer in line. A ticket whose lease already ran out does nothing.
+        func endWrite(_ ticket: WriteTicket) {
+            guard writeHolder == ticket.id else { return }
+            handOff()
+        }
+
+        func serialized<T>(_ body: () async throws -> T) async throws -> T {
+            let ticket = try await beginWrite()
+            defer { endWrite(ticket) }
+            return try await body()
+        }
+
+        private func handOff() {
+            leaseExpiry?.cancel()
+            leaseExpiry = nil
             if writeWaiters.isEmpty {
-                writing = false
+                writeHolder = nil
             } else {
-                writeWaiters.removeFirst().resume()
+                let next = writeWaiters.removeFirst()
+                writeHolder = next.id
+                next.continuation.resume()
             }
         }
 
-        func serialized<T>(_ body: () async throws -> T) async rethrows -> T {
-            await beginWrite()
-            defer { endWrite() }
-            return try await body()
+        private func abandonWait(_ id: UUID) {
+            guard let index = writeWaiters.firstIndex(where: { $0.id == id }) else { return }
+            let waiter = writeWaiters.remove(at: index)
+            waiter.continuation.resume(throwing: WriteFailure.notReady("another write to this board did not finish in time"))
+        }
+
+        private func armLease(for id: UUID) {
+            let lease = writeLease
+            leaseExpiry = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(lease * 1_000_000_000))
+                guard !Task.isCancelled, let self, writeHolder == id else { return }
+                logger.error("A whiteboard write held the board past its \(lease, privacy: .public)s lease; passing it on")
+                handOff()
+            }
         }
 
         /// How long quitting waits for one board to hand over its pending save.
@@ -836,40 +897,47 @@ extension Whiteboard {
             // both place at the same `nextY` — see `serialized`. The overlay
             // above is deliberately outside it: a user choosing a region must
             // not hold up every agent write to this board.
-            return await serialized {
-                let layout: Write.Layout
-                do {
-                    layout = try await liveState().layout
-                } catch {
-                    logger.error("Could not read where to place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
-                    return false
-                }
-                do {
-                    _ = try await apply([
-                        "kind": "image",
-                        // `mintID`'s own comment reads the `atl-` prefix as "an
-                        // agent put this here", which is not true of a capture: the
-                        // user pressed the button, and this element deliberately
-                        // carries no `atelierAuthor` so the digest does not claim
-                        // otherwise. Here the prefix means only "minted by
-                        // Atelier". Reused rather than given its own spelling, so
-                        // the board keeps one id shape instead of growing a second
-                        // for a single caller.
-                        "id": Write.mintID(),
-                        "fileId": fileID,
-                        "name": "\(fileID).png",
-                        "mimeType": "image/png",
-                        "x": layout.originX,
-                        "y": layout.nextY,
-                        "width": size.width,
-                        "height": size.height,
-                    ])
-                } catch {
-                    logger.error("Could not place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
-                    return false
-                }
-                return true
+            do {
+                return try await serialized { await placeCapture(fileID: fileID, size: size) }
+            } catch {
+                logger.error("Could not place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
+                return false
             }
+        }
+
+        private func placeCapture(fileID: String, size: (width: Double, height: Double)) async -> Bool {
+            let layout: Write.Layout
+            do {
+                layout = try await liveState().layout
+            } catch {
+                logger.error("Could not read where to place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
+                return false
+            }
+            do {
+                _ = try await apply([
+                    "kind": "image",
+                    // `mintID`'s own comment reads the `atl-` prefix as "an
+                    // agent put this here", which is not true of a capture: the
+                    // user pressed the button, and this element deliberately
+                    // carries no `atelierAuthor` so the digest does not claim
+                    // otherwise. Here the prefix means only "minted by
+                    // Atelier". Reused rather than given its own spelling, so
+                    // the board keeps one id shape instead of growing a second
+                    // for a single caller.
+                    "id": Write.mintID(),
+                    "fileId": fileID,
+                    "name": "\(fileID).png",
+                    "mimeType": "image/png",
+                    "x": layout.originX,
+                    "y": layout.nextY,
+                    "width": size.width,
+                    "height": size.height,
+                ])
+            } catch {
+                logger.error("Could not place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
+                return false
+            }
+            return true
         }
 
         /// Ends this board's life. Called from both archive paths.
