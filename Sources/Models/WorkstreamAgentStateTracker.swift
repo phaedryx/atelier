@@ -455,11 +455,16 @@ extension Workstream {
             // roster and mark a working row finished, and its `SessionEnd`
             // dropped the meter.
             //
-            // No surface id is a session started by hand in the worktree, the
-            // only agent Atelier knows of there, and it is taken. A surface id
-            // that is not a UUID was set by something other than Atelier and is
-            // dropped, as the status line drops one: an event that cannot be
-            // attributed to the Coding Agent must not be by default.
+            // A session the user starts by hand in one of Atelier's Terminal
+            // tabs is a second agent too: every tab exports its own surface id
+            // (`TerminalContainerView.terminalEnvVars(for:)`), so the tab's
+            // session drives that tab's state and not the row. Only a session
+            // started outside any Atelier tab — an external terminal in the
+            // worktree — has no surface id; it is the only agent Atelier knows
+            // of there, and it is taken. A surface id that is not a UUID was set
+            // by something other than Atelier and is dropped, as the status
+            // line drops one: an event that cannot be attributed to the Coding
+            // Agent must not be by default.
             //
             // Compared as `UUID` values: `ATELIER_SURFACE_ID` is exported
             // uppercase and the workstream id is written lowercase.
@@ -738,9 +743,12 @@ extension Workstream {
         /// uppercase and the workstream id is written lowercase, so a string
         /// comparison would reject every real Coding Agent tab.
         ///
-        /// A payload carrying no surface id is a Claude session started by hand
-        /// in the worktree, and it is taken for the same reason the hook channel
-        /// takes one: it is the only agent Atelier knows of there.
+        /// A payload carrying no surface id is a Claude session started outside
+        /// any Atelier tab — an external terminal in the worktree — and it is
+        /// taken for the same reason the hook channel takes one: it is the only
+        /// agent Atelier knows of there. A session started by hand in one of
+        /// Atelier's Terminal tabs carries that tab's surface id and is a
+        /// second agent like any other.
         ///
         /// An *unparseable* surface id is dropped rather than treated as an
         /// absent one, and the asymmetry is deliberate. Absent means "no Atelier

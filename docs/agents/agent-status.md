@@ -295,8 +295,9 @@ Four consequences worth keeping:
    separates a session from its subagents, not one session from another. The comparison is on `UUID` values,
    never on the strings: `ATELIER_SURFACE_ID` is exported uppercase and the
    workstream id is written lowercase, so comparing text would reject every real
-   Coding Agent tab. A payload with no surface id at all is a session started by
-   hand in the worktree and is taken.
+   Coding Agent tab. A payload with no surface id at all is a session started
+   outside any Atelier tab (an external terminal in the worktree) and is taken; one
+   started by hand in an Atelier Terminal tab carries that tab's surface id and is not.
 4. **A status line reading does not mark a session live.**
    `AgentStateTracker.handleStatusLine` sets `contextUsage` and deliberately
    does not touch `liveSessionIDs`, the roster, or any stall clock. The status
@@ -313,8 +314,13 @@ agent's `Stop` emptied the Coding Agent's roster and marked a working row finish
 status line's rule: an event whose surface id parses to a UUID other than the workstream's own
 updates **that surface's** state (`surfaceStates`, which `AgentNudge` and `PromptInjector` read)
 and nothing else — no roster, no row, no transcript, no `liveSessionIDs`, no sweep timer. No
-surface id is a session started by hand in the worktree and is taken; an unparseable one is
-dropped. One consequence worth knowing: a *peer's* permission prompt no longer turns the row
+surface id is a session started outside any Atelier tab — an external terminal in the worktree —
+and is taken; an unparseable one is dropped. **A session the user starts by hand in an Atelier
+Terminal tab is a second agent too**: every tab exports its own `ATELIER_SURFACE_ID`
+(`TerminalContainerView.terminalEnvVars(for:)`), so running `claude` there instead of in the
+Coding Agent tab leaves the row, roster and hook-fed meter alone, as the status line already did
+for the meter. Telling it apart from an `open_agent_tab` reviewer would need a spawn-time marker,
+and the row would then flap between two agents whenever both run. Two consequences worth knowing: a *peer's* permission prompt no longer turns the row
 orange or posts the desktop notification. With in-app approval on, its banner still says it is
 from another pane (`PermissionRequestBanner.isFromAnotherPane`); with it off, the peer's own pane
 is where it asks. (An earlier commit, b4de0fac, attributed by surface id to tell *group
