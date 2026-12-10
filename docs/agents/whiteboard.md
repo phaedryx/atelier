@@ -208,8 +208,11 @@ Excalidraw behaviours above:
   redraws arrows bound *to* what moved, never the moved arrow itself. `at` used to move the arrow's
   `x`/`y` and nothing else, leaving the digest reporting `n1 → n2` with the arrow drawn elsewhere.
   Snapping it back would answer `ok` for a move that did not happen, so the page refuses instead
-  (either binding is enough) and names the two routes that work: move an endpoint, or delete and
-  re-add. Recolouring a bound arrow is unaffected. The page refuses it rather than Swift because
+  (either binding is enough) and names the routes that work. **Which routes depends on the
+  binding.** Moving an endpoint redraws the arrow only when it is bound at both ends to elements
+  still on the board — `reflowArrowsTouching` skips any other — so a half-bound arrow is told to
+  delete and re-add, and only a fully bound one is also offered "move an endpoint". Offering that
+  to a half-bound arrow answered `ok` and left it pointing at nothing. Recolouring a bound arrow is unaffected. The page refuses it rather than Swift because
   `Live` does not carry bindings. Harness section 14.
 
 **The host is created eagerly by `WorkspaceActions`, not by a view.** The Whiteboard tab renders

@@ -1037,18 +1037,31 @@ window.__whiteboardApply = async (op) => {
       // move that did not happen — the same silent success in a different
       // place. Either binding is enough: a half-bound arrow's bound end is
       // still decided by its box. Refused whole, before anything is written.
+      //
+      // **The advice differs by how it is bound.** `reflowArrowsTouching`
+      // redraws only an arrow bound at BOTH ends to elements still on the
+      // board, so "move an endpoint and the arrow follows" is true only for
+      // that one. Offered for a half-bound arrow it answers `ok` and leaves the
+      // arrow pointing at nothing — the silent success this refusal exists to
+      // prevent, reached by following the refusal.
       if (
         target.type === 'arrow' &&
         (op.x !== undefined || op.y !== undefined) &&
         (target.startBinding || target.endBinding)
       ) {
+        const onBoard = (binding) =>
+          !!binding && existing.some((el) => el.id === binding.elementId && !el.isDeleted)
+        const followsItsEnds = onBoard(target.startBinding) && onBoard(target.endBinding)
         return {
           ok: false,
-          reason:
-            `"${op.id}" is an arrow bound to the elements it connects, so its position is ` +
-            'decided by them and `at` cannot move it. Move one of its endpoints instead and ' +
-            'the arrow follows, or whiteboard_delete it and whiteboard_add a new arrow with ' +
-            'different `from` and `to`.',
+          reason: followsItsEnds
+            ? `"${op.id}" is an arrow bound to the elements it connects, so its position is ` +
+              'decided by them and `at` cannot move it. Move one of its endpoints instead and ' +
+              'the arrow follows, or whiteboard_delete it and whiteboard_add a new arrow with ' +
+              'different `from` and `to`.'
+            : `"${op.id}" is an arrow bound at one end, so that end's position is decided by the ` +
+              'element it is bound to and `at` cannot move it. Moving that element does not move ' +
+              'this arrow either; whiteboard_delete it and whiteboard_add a new arrow instead.',
         }
       }
 

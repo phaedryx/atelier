@@ -2148,6 +2148,40 @@ check(
     "m1=\(boundIDs(scene["h-m1"])) m2=\(boundIDs(scene["h-m2"]))"
 )
 
+// A HALF-bound arrow is refused too, but its refusal must not offer "move an
+// endpoint and the arrow follows": `reflowArrowsTouching` redraws only arrows
+// bound at both ends, so for this one that advice answers `ok` and leaves the
+// arrow pointing at nothing. Made the way a board really gets one — the box at
+// one end deleted, which unbinds that end.
+_ = host.apply([
+    "kind": "add",
+    "elements": [
+        box("h-n1", "Kept", x: 100, y: 8400),
+        box("h-n2", "Gone", x: 600, y: 8400),
+    ],
+])
+_ = host.apply(["kind": "add", "elements": [arrow("h-nx", from: "h-n1", to: "h-n2")]])
+_ = host.apply(["kind": "delete", "ids": ["h-n2"]])
+scene = files.elements()
+check(
+    "the half-bound arrow under test is bound at its start only",
+    binding(scene["h-nx"], "startBinding") == "h-n1" && binding(scene["h-nx"], "endBinding") == nil,
+    "start=\(binding(scene["h-nx"], "startBinding") ?? "nil") end=\(binding(scene["h-nx"], "endBinding") ?? "nil")"
+)
+let halfBoundAnswer = host.apply(["kind": "update", "id": "h-nx", "x": 2000, "y": 9500])
+let halfBoundReason = halfBoundAnswer["reason"] as? String ?? ""
+check(
+    "`at` on a half-bound arrow is refused",
+    halfBoundAnswer["ok"] as? Bool == false,
+    "\(halfBoundAnswer)"
+)
+check(
+    "and its refusal does not offer moving an endpoint, which would not move it",
+    !halfBoundReason.contains("arrow follows") && halfBoundReason.contains("whiteboard_delete")
+        && halfBoundReason.contains("whiteboard_add"),
+    halfBoundReason
+)
+
 // ---------------------------------------------------------------------------
 print("\n\(checksRun - failures.count)/\(checksRun) checks passed")
 if failures.isEmpty {
