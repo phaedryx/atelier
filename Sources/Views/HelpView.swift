@@ -1,5 +1,5 @@
 // ABOUTME: Help view showing app info, version, and keyboard shortcuts.
-// ABOUTME: Displayed in the detail pane via the help icon or Cmd+?.
+// ABOUTME: Displayed in the detail pane via the help icon or ⌘/.
 
 import SwiftUI
 
@@ -88,7 +88,7 @@ struct HelpView: View {
                         ShortcutRow(keys: "[", shift: true, description: "Previous tab")
                         ShortcutRow(keys: "]", shift: true, description: "Next tab")
                         // The same two actions carry a second chord, bound on the
-                        // menu items at AtelierApp.swift:467-475 where the bracket
+                        // "Next Tab"/"Previous Tab" menu items in `AtelierApp`, where the bracket
                         // pair is bound in ContentView's `commandKeyAction` table.
                         // Both are live, so both are listed: this view is the
                         // shortcut reference, and a chord it omits is one nothing
