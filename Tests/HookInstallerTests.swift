@@ -161,6 +161,26 @@ final class HookInstallerTests: XCTestCase {
         XCTAssertEqual(try commands(for: "PermissionRequest", in: settings), ["/new/location/atelier-hook --permission"])
     }
 
+    /// Only an absolute path can be checked on disk. `bash /x/atelier-hook`,
+    /// `~/bin/atelier-hook` and `$HOME/...` need a shell to resolve, and reading
+    /// their first word as a file called every one of them dead — deleting a
+    /// working command from the settings every Claude session shares.
+    func testACommandWhoseScriptCannotBeCheckedIsNeverCalledDead() throws {
+        let shapes = [
+            "Stop": "bash /opt/tools/atelier-hook",
+            "PreToolUse": "~/bin/atelier-hook",
+            "PostToolUse": "$HOME/bin/atelier-hook",
+        ]
+        try write(["hooks": shapes.mapValues { [foreignEntry(command: $0)] }])
+
+        HookInstaller.install(hookScriptPath: "/new/location/atelier-hook", at: settingsPath)
+
+        let settings = try read()
+        for (event, command) in shapes {
+            XCTAssertEqual(try commands(for: event, in: settings), [command], event)
+        }
+    }
+
     /// Dropping a dead command takes only that command out of its entry, the
     /// same rule as replacing a wrong-kind one.
     func testReplacingADeadEntryKeepsAUsersCommandInTheSameEntry() throws {
@@ -349,6 +369,37 @@ final class HookInstallerTests: XCTestCase {
         XCTAssertNotNil(written["hooks"])
         let targetAttributes = try FileManager.default.attributesOfItem(atPath: target.path)
         XCTAssertEqual((targetAttributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
+
+    /// A link into a dotfiles checkout that is not there yet resolves to the
+    /// link itself, and an atomic write would replace the link with a regular
+    /// file. The write lands at the link's destination instead.
+    func testADanglingSymlinkStaysALinkAndItsTargetIsCreated() throws {
+        let target = directory.appendingPathComponent("dotfiles/claude-settings.json")
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: settingsPath, withDestinationPath: target.path)
+
+        HookInstaller.install(hookScriptPath: "/Apps/Atelier.app/atelier-hook", at: settingsPath)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: settingsPath)
+        XCTAssertEqual(attributes[.type] as? FileAttributeType, .typeSymbolicLink)
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: target)) as? [String: Any])
+        XCTAssertNotNil(written["hooks"])
+    }
+
+    /// A relative link is resolved against the link's own directory, not the
+    /// process's.
+    func testADanglingRelativeSymlinkIsResolvedBesideTheLink() throws {
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("dotfiles"), withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(atPath: settingsPath, withDestinationPath: "dotfiles/settings.json")
+
+        HookInstaller.install(hookScriptPath: "/Apps/Atelier.app/atelier-hook", at: settingsPath)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: settingsPath)
+        XCTAssertEqual(attributes[.type] as? FileAttributeType, .typeSymbolicLink)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("dotfiles/settings.json").path))
     }
 
     /// The file can hold credentials (`env`, `apiKeyHelper`), so a user who
@@ -576,6 +627,16 @@ final class CursorHookInstallerTests: XCTestCase {
         HookInstaller.Cursor.install(hookScriptPath: script, at: hooksPath, reclaimsLiveEntries: false)
 
         XCTAssertEqual(try commands(for: "stop"), ["\(other) --cursor"])
+    }
+
+    /// A command that needs a shell to resolve cannot be checked on disk, so
+    /// it is treated as live rather than replaced.
+    func testACommandWhoseScriptCannotBeCheckedStands() throws {
+        try write(["version": 1, "hooks": ["stop": [["command": "~/bin/atelier-hook --cursor"]]]])
+
+        HookInstaller.Cursor.install(hookScriptPath: script, at: hooksPath, reclaimsLiveEntries: false)
+
+        XCTAssertEqual(try commands(for: "stop"), ["~/bin/atelier-hook --cursor"])
     }
 
     func testAQuotedPathIsReadBackWhole() throws {

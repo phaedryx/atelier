@@ -276,8 +276,19 @@ enum HookInstaller {
     /// config away from the repo it lives in, with the new file's default mode.
     /// Resolved before the lock is taken too, so every writer locks beside the
     /// same file.
+    ///
+    /// `resolvingSymlinksInPath` returns a link whose target does not exist
+    /// yet — a dotfiles checkout not made — unchanged, and writing there would
+    /// replace the link, so a link the resolution left in place is followed by
+    /// hand, one hop, relative to its own directory.
     static func resolvingLink(_ path: String) -> String {
-        URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        guard let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: resolved) else {
+            return resolved
+        }
+        let directory = (resolved as NSString).deletingLastPathComponent
+        let target = destination.hasPrefix("/") ? destination : (directory as NSString).appendingPathComponent(destination)
+        return (target as NSString).standardizingPath
     }
 
     /// Serializes `object` and writes it atomically to `path`, which the caller
@@ -563,9 +574,16 @@ extension HookInstaller {
 
         /// Whether the script an entry runs is still on disk. Reads `command`,
         /// so it takes a Cursor entry or a Claude hook object alike.
+        ///
+        /// Only an absolute path can be checked. `bash /x/atelier-hook`,
+        /// `~/bin/atelier-hook` and `$HOME/...` need a shell to resolve, so
+        /// they count as present: calling them dead deleted a working,
+        /// hand-written command from a file every session shares.
         static func scriptExists(in entry: [String: Any]) -> Bool {
             guard let command = entry["command"] as? String else { return false }
-            return FileManager.default.fileExists(atPath: scriptPath(in: command))
+            let path = scriptPath(in: command)
+            guard path.hasPrefix("/") else { return true }
+            return FileManager.default.fileExists(atPath: path)
         }
 
         /// The file's contents, `[:]` when it does not exist, or nil when it

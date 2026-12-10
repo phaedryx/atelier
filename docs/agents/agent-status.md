@@ -81,6 +81,9 @@ facts behind the wiring, all observed against cursor-agent 2026.10.19:
   replaced only by the release build (`reclaimsLiveEntries`). Path-blind lets a debug build that
   installed first keep `~/.cursor/hooks.json` pointing into a worktree that will be cleaned;
   path-greedy has debug and release fighting over it on every launch.
+- **A Cursor payload's `transcript_path` is dropped** (`mapHookEvent`, keyed on
+  `cursor_version`, which only Cursor sends). It names a Cursor transcript, which the context
+  meter would read as Claude's format.
 
 **The Claude half replaces dead entries too, and stops there.** `~/.claude/settings.json` used to
 be fully path-blind: any command containing `atelier-hook` counted as installed, so a first
@@ -89,18 +92,21 @@ the machine running a missing command forever. Now a command whose script is gon
 this build's own path) is removed from its entry — the command, never the entry, the same rule as
 a wrong-kind command — and ours is added. A command at another *live* path still stands, from
 any build: the Claude half has no `reclaimsLiveEntries`, because nothing has gone wrong there
-that release-wins would fix, and adopting it would be a policy change rather than this repair.
+that release-wins would fix, and adopting it would be a policy change rather than this repair. **Only an absolute path is ever called dead** (`HookInstaller.Cursor.scriptExists`, which both
+halves share): `bash /x/atelier-hook`, `~/bin/atelier-hook` and `$HOME/...` need a shell to
+resolve, and reading their first word as a file once marked every such hand-written entry dead
+and deleted it from the settings every Claude session shares.
 
 **Both files are written only when their content changes, through a symlink, and in the
 file's own mode** (`HookInstaller.writeJSON`). Install runs on every launch, and both files are
 commonly symlinks into a dotfiles repository. The Claude writer used to rewrite on every launch
 regardless; an atomic write replaces the *link* with a regular file in the default mode, forking
-the user's config from its repo; and `JSONSerialization` escaped every `/` as `\/`. The change
+the user's config from its repo; and `JSONSerialization` escaped every `/` as `\/`. A link
+whose target does not exist yet (a dotfiles checkout not made) is followed by hand
+(`resolvingLink`), since `resolvingSymlinksInPath` returns such a link unchanged and the write
+would replace it. The change
 check compares parsed values, not bytes, so a file in a format we would never write is still
 left alone when it already says the right thing.
-- **A Cursor payload's `transcript_path` is dropped** (`mapHookEvent`, keyed on
-  `cursor_version`, which only Cursor sends). It names a Cursor transcript, which the context
-  meter would read as Claude's format.
 
 ### The hook channel is checked, not assumed
 
