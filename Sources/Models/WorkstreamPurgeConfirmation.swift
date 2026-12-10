@@ -261,6 +261,25 @@ extension Workstream {
         /// confirmed, silently.
         private(set) var pendingRecheck: Task<Void, Never>?
 
+        /// The target `pendingWarning` will publish, so a purge that goes ahead
+        /// can stop an alert for the same target from being raised after it.
+        private var pendingTarget: Target?
+
+        /// Whether the alert on screen is a re-ask — a purge the user already
+        /// confirmed once, raised again because the warning changed.
+        private var showingReask = false
+
+        /// One alert at a time, so a re-ask that finds another alert on screen
+        /// waits here, and is raised when that one is answered. It used to be
+        /// dropped, and the user, having confirmed the purge, was told nothing.
+        private struct Reask {
+            let target: Target
+            let warning: String?
+            let probe: @Sendable () -> String?
+        }
+
+        private var deferredReasks: [Reask] = []
+
         private let operations: Operations
 
         init(operations: Operations = .live) {
@@ -358,12 +377,18 @@ extension Workstream {
             // A second confirmation while the first is still probing: the older
             // answer must not land after the newer one.
             pendingWarning?.cancel()
+            pendingTarget = target
             pendingWarning = Task { [weak self] in
                 let warning = await Self.run(probe)
-                guard !Task.isCancelled else { return }
-                self?.warning = warning
-                self?.probe = probe
-                self?.target = target
+                guard !Task.isCancelled, let self else { return }
+                pendingTarget = nil
+                // A re-ask is on screen only because the alert was free when its
+                // re-check landed. The newer question still wins the alert, but
+                // the re-ask waits rather than vanishing under it.
+                deferShownReask()
+                self.warning = warning
+                self.probe = probe
+                self.target = target
             }
         }
 
@@ -381,9 +406,30 @@ extension Workstream {
             // after the user has dismissed it.
             pendingWarning?.cancel()
             pendingWarning = nil
+            pendingTarget = nil
             target = nil
             warning = nil
             probe = nil
+            showingReask = false
+            // Every alert's dismissal comes through here — SwiftUI writes
+            // `isPresented = false` after a button's action too — so this is
+            // where a re-ask that was waiting for the alert gets it.
+            if !deferredReasks.isEmpty {
+                show(deferredReasks.removeFirst())
+            }
+        }
+
+        private func show(_ reask: Reask) {
+            warning = reask.warning
+            probe = reask.probe
+            target = reask.target
+            showingReask = true
+        }
+
+        private func deferShownReask() {
+            guard showingReask, let target, let probe else { return }
+            deferredReasks.append(Reask(target: target, warning: warning, probe: probe))
+            showingReask = false
         }
 
         // MARK: - Doing
@@ -422,6 +468,7 @@ extension Workstream {
             self.target = nil
             warning = nil
             self.probe = nil
+            showingReask = false
 
             guard let probe else {
                 execute(target, archiving: context, then: then)
@@ -431,19 +478,42 @@ extension Workstream {
                 let current = await Self.run(probe)
                 guard let self else { return }
                 guard current == accepted else {
+                    let reask = Reask(target: target, warning: current, probe: probe)
+                    // Another confirmation has the alert by now: that one stands,
+                    // and this waits for it. (One still probing defers this in
+                    // turn when it lands — see `present`.)
+                    guard self.target == nil else {
+                        logger.notice("Purge warning changed since the alert was raised; asking again once the open alert is answered")
+                        deferredReasks.append(reask)
+                        return
+                    }
                     logger.notice("Purge warning changed since the alert was raised; asking again")
-                    // Unless another confirmation has the alert by now: that one
-                    // stands, and this purge is simply not performed. (One still
-                    // probing publishes over this when it lands, which is the
-                    // same answer — the newer question wins.)
-                    guard self.target == nil else { return }
-                    self.warning = current
-                    self.probe = probe
-                    self.target = target
+                    show(reask)
                     return
                 }
+                withdrawAlerts(for: target)
                 execute(target, archiving: context, then: then)
             }
+        }
+
+        /// Anything still offering to purge `target`, which is about to be
+        /// purged: an alert raised for it again while the re-check ran, a probe
+        /// about to raise one, a re-ask waiting for the alert. Cleared directly
+        /// rather than through `cancel()`, which would also hand the alert to a
+        /// waiting re-ask before SwiftUI has closed this one.
+        private func withdrawAlerts(for target: Target) {
+            if self.target == target {
+                self.target = nil
+                warning = nil
+                probe = nil
+                showingReask = false
+            }
+            if pendingTarget == target {
+                pendingWarning?.cancel()
+                pendingWarning = nil
+                pendingTarget = nil
+            }
+            deferredReasks.removeAll { $0.target == target }
         }
 
         private func execute(_ target: Target, archiving context: ArchiveContext?, then: (Completion) -> Void) {

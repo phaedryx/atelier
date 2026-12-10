@@ -154,7 +154,11 @@ and `perform` runs the same probe again when the user clicks, because the agent 
 while they read and the purge goes straight to `worktree remove --force`. A changed answer raises
 the alert again with the new warning instead of purging. The re-check is its own task
 (`pendingRecheck`), deliberately outside `cancel()`'s reach: SwiftUI writes `isPresented = false`
-as the alert closes, and letting that cancel the re-check made every confirmed purge a no-op.
+as the alert closes, and letting that cancel the re-check made every confirmed purge a no-op. A
+re-ask that finds another alert on screen waits in `deferredReasks` and is raised from `cancel()`,
+which every alert's dismissal reaches; it used to be dropped without a word. A re-check that agrees
+first withdraws anything still offering the same purge — an alert raised for it again meanwhile, a
+probe about to raise one — so nothing is left naming a worktree that is gone.
 
 ### Base branch
 `BaseBranchSetting` (`atelier.baseBranch`, Settings → General) chooses the branch new worktrees

@@ -239,6 +239,57 @@ final class WorkstreamPurgeConfirmationTests: XCTestCase {
         XCTAssertEqual(confirmation.confirmButtonTitle, "Purge Anyway")
     }
 
+    /// The re-check found new work, but another confirmation holds the alert by
+    /// then. The purge the user confirmed used to be dropped there, without a
+    /// word; it has to be asked again once that alert is answered.
+    func test_perform_asksAgainAfterTheAlertThatWasInTheWay() async throws {
+        let worktree = try cleanCloneWithARemote()
+        defer { try? FileManager.default.removeItem(atPath: worktree.deletingLastPathComponent().path) }
+
+        let spy = Spy()
+        let confirmation = confirmation(spy)
+        confirmation.confirm(orphanWorktree: worktree.path, projectDirectory: projectDirectory)
+        await settle(confirmation)
+        try "new work".write(to: worktree.appendingPathComponent("agent.txt"), atomically: true, encoding: .utf8)
+
+        confirmation.perform(archiving: nil) { _ in }
+        confirmation.confirm(
+            orphanWorktree: "\(projectDirectory)/other", projectDirectory: projectDirectory
+        )
+        await settle(confirmation)
+        guard case let .orphanWorktree(shown, _, _) = confirmation.target else {
+            return XCTFail("precondition: the second confirmation holds the alert")
+        }
+        XCTAssertEqual(shown, "\(projectDirectory)/other")
+
+        confirmation.cancel()
+
+        guard case let .orphanWorktree(asked, _, _) = confirmation.target else {
+            return XCTFail("the confirmed purge was dropped instead of asked again")
+        }
+        XCTAssertEqual(asked, worktree.path)
+        XCTAssertNotNil(confirmation.warning)
+        XCTAssertTrue(spy.orphanPurges.isEmpty)
+    }
+
+    /// The re-check agreed and the purge goes ahead, while an alert for the same
+    /// worktree was raised again in the meantime. That alert names something
+    /// that no longer exists, and must go.
+    func test_perform_closesAnAlertForTheTargetItPurged() async {
+        let spy = Spy()
+        let confirmation = confirmation(spy)
+        let stray = "\(projectDirectory)/stray"
+        confirmation.confirm(orphanWorktree: stray, projectDirectory: projectDirectory)
+        await settle(confirmation)
+
+        confirmation.perform(archiving: nil) { _ in }
+        confirmation.confirm(orphanWorktree: stray, projectDirectory: projectDirectory)
+        await settle(confirmation)
+
+        XCTAssertEqual(spy.orphanPurges.count, 1)
+        XCTAssertNil(confirmation.target, "the alert still offers a purge that already happened")
+    }
+
     /// SwiftUI writes `isPresented = false` as the alert closes, around the
     /// button's own action. That write is a dismissal of an alert already
     /// answered, and must not cancel the re-check `perform` started — or every
