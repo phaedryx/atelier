@@ -182,7 +182,7 @@ from.
 | ⌘↑ / ⌘↓ | Cycle projects |
 | ⌘0 | Back to project |
 | ⌘⇧R | Rename workstream |
-| ⌘⇧W | Archive workstream |
+| ⌘⇧W | Remove workstream |
 | ⌘⇧↩ | Start / Rerun |
 | ⌘P | Find file (editor) |
 | ⌘S / ⌘⇧S | Save / Save As (editor) |
