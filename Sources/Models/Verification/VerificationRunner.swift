@@ -338,13 +338,13 @@ extension Verification {
         @discardableResult
         func start(
             workstreamID: UUID,
-            projectName: String,
-            workstreamName: String,
+            projectName _: String,
+            workstreamName _: String,
             worktreePath: String,
             projectDirectory: String,
-            defaultBranch: String,
-            slot: Int?,
-            inputs: StartInputs? = nil,
+            defaultBranch _: String,
+            slot _: Int?,
+            inputs: StartInputs,
             checks requested: [String]?
         ) throws -> Run {
             let config = try loadConfig(projectDirectory: projectDirectory)
@@ -378,18 +378,10 @@ extension Verification {
                 throw Failure.noSurface(startable.joined(separator: ", "))
             }
 
-            // Computed once for the whole press rather than per check: it is four
-            // git spawns and every check in one press sees the same worktree.
-            let stamp = inputs?.stamp ?? fingerprint(worktreePath, projectDirectory)
-            let environment = inputs?.environment ?? ProcessCompose.PhaseEnvironment.variables(
-                workstreamID: workstreamID,
-                projectName: projectName,
-                workstreamName: workstreamName,
-                projectDirectory: projectDirectory,
-                worktreePath: worktreePath,
-                defaultBranch: defaultBranch,
-                slot: slot
-            )
+            // Computed once for the whole press, by `startInputs` off the main
+            // actor: every check in one press sees the same worktree.
+            let stamp = inputs.stamp
+            let environment = inputs.environment
 
             Verification.Spawn.ensureStateDirectory()
             let runID = UUID().uuidString

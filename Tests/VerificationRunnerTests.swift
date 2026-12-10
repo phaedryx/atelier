@@ -81,6 +81,21 @@ final class VerificationRunnerTests: XCTestCase {
             projectDirectory: projectDirectory.path,
             defaultBranch: "main",
             slot: nil,
+            // Built here rather than awaited from `startInputs`, so the many
+            // synchronous tests stay synchronous. The stamp matches
+            // `makeRunner`'s fingerprint.
+            inputs: Verification.Runner.StartInputs(
+                stamp: "head|1|digest",
+                environment: ProcessCompose.PhaseEnvironment.variables(
+                    workstreamID: workstreamID,
+                    projectName: "app",
+                    workstreamName: "wry-amber-lexer",
+                    projectDirectory: projectDirectory.path,
+                    worktreePath: worktree.path,
+                    defaultBranch: "main",
+                    slot: nil
+                )
+            ),
             checks: checks
         )
     }
