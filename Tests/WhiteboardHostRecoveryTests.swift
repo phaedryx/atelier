@@ -86,6 +86,25 @@ final class WhiteboardHostRecoveryTests: XCTestCase {
         )
     }
 
+    /// A scene that kills the renderer on load would otherwise reload forever.
+    /// Three recoveries a minute, then the board stays down and says `.notReady`.
+    func test_aPageThatKeepsDyingIsReloadedOnlyThreeTimesAMinute() async throws {
+        _ = try await host.liveState()
+        for round in 1 ... 3 {
+            try killWebContent()
+            let live = try await host.liveState()
+            XCTAssertNotNil(live.layout, "recovery \(round) did not bring the page back")
+        }
+
+        try killWebContent()
+        do {
+            _ = try await host.liveState()
+            XCTFail("a fourth death in a minute was reloaded")
+        } catch let failure as Whiteboard.Host.WriteFailure {
+            guard case .notReady = failure else { return XCTFail("\(failure)") }
+        }
+    }
+
     /// The write gate must not outlive a page that died under it. A write holding
     /// it is awaiting the page; if that await never ended, every later write to
     /// this board would queue behind it forever, with no `.notReady` and nothing
