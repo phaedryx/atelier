@@ -55,12 +55,41 @@ xattr -dr com.apple.quarantine /Applications/Atelier.app
 There is no in-app updater and no release polling: upgrading means downloading a
 newer DMG, or building one.
 
+## Dependencies
+
+To run Atelier you need macOS 14 or later, plus these command-line tools.
+Atelier finds them on its own; Settings → Environment → **Detected Tools** shows
+what it found.
+
+| Tool | Needed for |
+|------|------------|
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) (`claude`) | The Coding Agent |
+| `git` | Worktrees, branches, the Changes tab |
+| [process-compose](https://f1bonacc1.github.io/process-compose/installation/) | Execution: `prepare`, `execute` and `dispose` |
+| [`gh`](https://cli.github.com), signed in with `gh auth login` | Pull request status and other GitHub details |
+| `tmux` *(optional)* | **Tmux Mode**, which keeps Coding Agent sessions alive across app restarts |
+| [Cursor CLI](https://cursor.com/cli) (`cursor-agent`) *(optional)* | Agent tabs that run Cursor instead of Claude Code |
+
+To build Atelier from source you also need:
+
+| Tool | Used by |
+|------|---------|
+| Xcode 16+ | The build |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) | Generates `Atelier.xcodeproj` from `project.yml` |
+| [Zig](https://ziglang.org) 0.17.x | Building the ghostty xcframework, once |
+| [Bun](https://bun.sh) | Building the Monaco editor bundle (`editor/`) |
+| [uv](https://docs.astral.sh/uv/) *(optional)* | Installing the prek pre-commit hooks |
+
+The Swift package dependencies, [swift-cmark](https://github.com/swiftlang/swift-cmark)
+and [Yams](https://github.com/jpsim/Yams), are pinned in `project.yml`, and Xcode
+fetches them for you. [ghostty](https://github.com/ghostty-org/ghostty) is a git
+submodule pinned to v1.4.0.
+
 ## Build from source
 
-macOS 14+, Xcode 16+, and
-[XcodeGen](https://github.com/yonaskolb/XcodeGen). One command does the first-time
-setup — ghostty submodule, the Monaco bundle, prek hooks, `xcodegen generate` and
-a debug build:
+Once the tools above are installed, one command does the first-time setup: the
+ghostty submodule, the Monaco bundle, prek hooks, `xcodegen generate` and a
+debug build.
 
 ```console
 ./scripts/setup.sh
