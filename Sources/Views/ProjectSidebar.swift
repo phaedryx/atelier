@@ -1556,8 +1556,6 @@ private struct WorkstreamRow: View {
     let onRenameCommit: (String) -> Void
     let onGroupChange: (Workstream.Group?) -> Void
 
-    @State private var isHovering = false
-
     private var headline: String {
         if let prTitle {
             return prTitle
@@ -1725,19 +1723,9 @@ private struct WorkstreamRow: View {
                 // the selected row grows a status line and a meter below the
                 // name, and the dot should stay level with the name.
                 .frame(height: 14)
-                .opacity(isHovering ? 0 : 1)
-                // The remove button takes the marker's place on hover rather
-                // than covering it. An overlay, so its 22pt hit area does not
-                // widen the slot and shift the headline.
-                .overlay {
-                    SidebarIconButton(icon: "xmark", action: onRemove)
-                        .accessibilityLabel("Remove workstream")
-                        .opacity(isHovering ? 1 : 0)
-                }
         }
         .contentShape(Rectangle())
         .help(taskDescription ?? "")
-        .onHover { isHovering = $0 }
         .contextMenu {
             if let worktreePath {
                 Button {

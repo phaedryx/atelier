@@ -289,10 +289,12 @@ workstreams was twenty status lines and twenty bars to scan past to find a name.
 session, a hollow ring when it is dormant, and the orange triangle when the worktree is gone. The
 slot is always there, so every marker sits at one x and the column can be scanned. It is pinned
 to the headline's first line rather than centred on the row, because the selected row grows a
-status line and a meter underneath. On hover the remove button replaces it in the same slot, as an
-overlay so its larger hit area does not shift the headline. The selected row's status line has
-**no dot of its own** — one dot per row. It led the row briefly and moved right at the user's
-request, leaving the leading edge to the group-coloured spine.
+status line and a meter underneath. The marker is always visible. **There is no hover remove
+button; a workstream is removed from the row's context menu only.** An "x" used to replace the
+marker in the same slot on hover, which hid the agent status exactly when the pointer was on the
+row, and the user asked for it to go. Do not put a hover button back in that slot. The selected
+row's status line has **no dot of its own** — one dot per row. It led the row briefly and moved
+right at the user's request, leaving the leading edge to the group-coloured spine.
 
 **There is no branch line under the headline.** It showed the branch, or the workstream's own
 name when the headline was a PR title or task description, and it went because the user asked
