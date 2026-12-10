@@ -167,7 +167,7 @@ extension Initialization {
                 .completedWithNote(String(
                     format: NSLocalizedString(
                         "Initialization was stopped at “%@”.",
-                        comment: "Info tab: the run was cancelled, in practice by an archive"
+                        comment: "Info tab: the run was cancelled, in practice by a purge"
                     ),
                     step
                 ))
