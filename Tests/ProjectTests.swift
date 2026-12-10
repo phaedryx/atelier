@@ -773,6 +773,26 @@ final class ProjectTests: XCTestCase {
         XCTAssertNil(decoded.shortcutStoryID)
     }
 
+    /// Every workstream saved before the field reads as unrecorded, which purge
+    /// treats the way it always did. See `Archiver.branchToDelete`.
+    func testWorkstreamWithoutCreatedBranchDecodesToNil() throws {
+        let json = """
+        { "id": "\(UUID().uuidString)", "name": "old", "bypassPermissions": false, "lastAccessedAt": 0 }
+        """
+        let decoded = try JSONDecoder().decode(Workstream.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.createdBranch)
+        XCTAssertNil(decoded.branchPreexisted)
+    }
+
+    func testCreatedBranchRoundTrips() throws {
+        var original = Workstream(name: "label-differs")
+        original.createdBranch = "renovate/npm-foo-1.x"
+        original.branchPreexisted = false
+        let decoded = try JSONDecoder().decode(Workstream.self, from: JSONEncoder().encode(original))
+        XCTAssertEqual(decoded.createdBranch, "renovate/npm-foo-1.x")
+        XCTAssertEqual(decoded.branchPreexisted, false)
+    }
+
     func testShortcutStoryIDRoundTrips() throws {
         let original = Workstream(name: "tadthorley/sc-17411/some-title", shortcutStoryID: 17411)
         let data = try JSONEncoder().encode(original)

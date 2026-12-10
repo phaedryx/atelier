@@ -192,15 +192,57 @@ final class WorkstreamArchiverPurgeTests: XCTestCase {
     /// Purge `branch -D`s the workstream's branch. That is cleanup for a branch
     /// Atelier cut, and data loss for one it merely checked out — a local
     /// branch the requested name happened to match, or an adopted worktree's.
-    func testPurgeDeletesOnlyABranchAtelierCreated() {
-        var created = Workstream(name: "fresh")
-        XCTAssertTrue(Workstream.Archiver.purgeDeletesBranch(of: created))
-        created.branchPreexisted = false
-        XCTAssertTrue(Workstream.Archiver.purgeDeletesBranch(of: created))
+    /// Which branch purge `branch -D`s, given what the workstream recorded and
+    /// what the worktree is on now. `onRemotes` is asked only when it decides.
+    private func toDelete(
+        current: String?, created: String?, preexisted: Bool?, onRemotes: Bool? = false
+    ) -> String? {
+        Workstream.Archiver.branchToDelete(
+            currentBranch: current, createdBranch: created, branchPreexisted: preexisted,
+            isOnRemotes: { _ in onRemotes }
+        )
+    }
 
-        var adopted = Workstream(name: "theirs")
-        adopted.branchPreexisted = true
-        XCTAssertFalse(Workstream.Archiver.purgeDeletesBranch(of: adopted))
+    /// Saved before either field existed: purge does what it always did.
+    func testAnUnrecordedWorkstreamDeletesItsCurrentBranch() {
+        XCTAssertEqual(toDelete(current: "old", created: nil, preexisted: nil), "old")
+    }
+
+    func testABranchAtelierCutIsDeleted() {
+        XCTAssertEqual(toDelete(current: "feat", created: "feat", preexisted: false), "feat")
+    }
+
+    /// The agent checked out one of the user's branches in the workstream.
+    /// That branch is not the one Atelier cut, whatever it is called.
+    func testABranchCheckedOutAfterCreationIsKept() {
+        XCTAssertNil(toDelete(current: "my-long-lived-branch", created: "feat", preexisted: false))
+    }
+
+    /// The pre-existence probe failed at creation. Unknown keeps the branch —
+    /// unless a remote holds all of it, when deleting it loses nothing.
+    func testABranchWhoseOriginIsUnknownIsKeptUnlessARemoteHoldsIt() {
+        XCTAssertNil(toDelete(current: "wip", created: "wip", preexisted: nil, onRemotes: false))
+        XCTAssertNil(toDelete(current: "wip", created: "wip", preexisted: nil, onRemotes: nil))
+        XCTAssertEqual(toDelete(current: "wip", created: "wip", preexisted: nil, onRemotes: true), "wip")
+    }
+
+    /// A pre-existing branch is the user's — except a copy of origin's with
+    /// nothing of its own, which is what `git clone --bare` leaves in
+    /// `refs/heads` for every branch in the container layout. Keeping those
+    /// left one stale branch behind per remote branch ever opened.
+    func testAPreexistingBranchIsKeptUnlessARemoteHoldsAllOfIt() {
+        XCTAssertNil(toDelete(current: "theirs", created: "theirs", preexisted: true, onRemotes: false))
+        XCTAssertEqual(toDelete(current: "fix-123", created: "fix-123", preexisted: true, onRemotes: true), "fix-123")
+    }
+
+    /// An adopted worktree records no created branch: nothing of it is deleted.
+    func testAnAdoptedWorktreesBranchIsKept() {
+        XCTAssertNil(toDelete(current: "theirs", created: nil, preexisted: true, onRemotes: true))
+    }
+
+    func testADetachedHeadDeletesNothing() {
+        XCTAssertNil(toDelete(current: nil, created: "feat", preexisted: false))
+        XCTAssertNil(toDelete(current: nil, created: nil, preexisted: nil))
     }
 
     /// The branch name a purge deletes is read from whatever repository owns

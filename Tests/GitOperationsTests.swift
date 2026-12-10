@@ -890,6 +890,25 @@ final class GitOperationsTests: XCTestCase {
         XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: worktree.path), true)
     }
 
+    /// Whether every commit on a local branch is reachable from some remote —
+    /// what lets purge delete a pre-existing branch without losing anything.
+    func testBranchIsOnRemotes() throws {
+        let remote = tempDir.appendingPathComponent("on-remotes-origin")
+        try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
+        XCTAssertTrue(git(["init", "-b", "main"], in: remote))
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "init"], in: remote))
+        let local = tempDir.appendingPathComponent("on-remotes-clone")
+        XCTAssertTrue(git(["clone", remote.path, local.path], in: tempDir))
+
+        XCTAssertEqual(Git.Operations.branchIsOnRemotes("main", at: local.path), true)
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "ahead"], in: local))
+        XCTAssertEqual(Git.Operations.branchIsOnRemotes("main", at: local.path), false)
+        XCTAssertNil(Git.Operations.branchIsOnRemotes("no-such-branch", at: local.path))
+        XCTAssertNil(Git.Operations.branchIsOnRemotes("main", at: tempDir.path))
+    }
+
     /// The ordinary "nothing to push" case: a branch that is up to date with its
     /// upstream.
     func testHasUnpushedCommitsWithAnUpToDateUpstreamReportsFalse() throws {

@@ -394,7 +394,11 @@ extension Workstream {
             inFlightSlots[target.projectID, default: []].insert(slot)
             defer { inFlightSlots[target.projectID]?.remove(slot) }
 
-            let workstream = Workstream(
+            let branch = switch source {
+            case .newBranch: name
+            case let .existingRemoteBranch(branch): branch
+            }
+            var workstream = Workstream(
                 name: name,
                 worktreePath: nil,
                 bypassPermissions: bypassPermissions,
@@ -402,6 +406,9 @@ extension Workstream {
                 slot: slot,
                 group: group
             )
+            // On the row from the start, so purge can tell this branch from one
+            // checked out in the worktree later. See `Archiver.branchToDelete`.
+            workstream.createdBranch = branch
             logger.warning("[Atelier] Launcher: creating \(name, privacy: .public) in \(target.projectName, privacy: .public)")
 
             NotificationCenter.default.post(
@@ -416,10 +423,6 @@ extension Workstream {
 
             let checkout = target.checkout
             let projectName = target.projectName
-            let branch = switch source {
-            case .newBranch: name
-            case let .existingRemoteBranch(branch): branch
-            }
             let (worktreePath, branchPreexisted) = await withCheckedContinuation { continuation in
                 // Off the main thread for the same reason `ProjectSidebar` does
                 // it: `createWorktree` checks out a whole tree, and it runs under
@@ -454,7 +457,7 @@ extension Workstream {
             // — which is why `beforeReady` runs above it and not below.
             var readyInfo: [String: Any] = ["workstreamID": workstream.id, "worktreePath": worktreePath]
             // Absent when the probe could not answer, which `ContentView` records
-            // as nil — the pre-existing behaviour, purge deleting the branch.
+            // as nil and purge reads as "keep it unless a remote holds it".
             if let branchPreexisted {
                 readyInfo["branchIsPreexisting"] = branchPreexisted
             }

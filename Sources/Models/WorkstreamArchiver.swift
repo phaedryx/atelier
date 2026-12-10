@@ -249,16 +249,41 @@ extension Workstream {
             purgeWarning(forWorktreeAt: workstream.worktreePath)
         }
 
-        /// Whether purging `workstream` `branch -D`s the branch it is on.
+        /// The branch purging a workstream `branch -D`s, or nil to keep it.
         ///
-        /// Only a branch Atelier cut. A requested name that matches a local branch
-        /// checks that branch out (`createWorktree`'s `-b`-less fallback, which is
-        /// kept — see `docs/agents/worktrees.md`), and an adopted worktree brings
-        /// its own; deleting either is deleting the user's branch. Unrecorded
-        /// (`nil`) reads as Atelier's, which is what every workstream saved before
-        /// the field existed was purged as.
-        static func purgeDeletesBranch(of workstream: Workstream) -> Bool {
-            workstream.branchPreexisted != true
+        /// Only the branch Atelier cut for this workstream, and only while the
+        /// worktree is still on it:
+        ///
+        /// - **Unrecorded** — both fields nil, every workstream saved before they
+        ///   existed — deletes the current branch, which is how those were always
+        ///   purged. The orphan purge has no record at all and does the same.
+        /// - **Another branch than `createdBranch`** is kept. The agent or the user
+        ///   can check out any branch in the workstream, including one of theirs.
+        /// - **Atelier cut it** (`branchPreexisted == false`): deleted.
+        /// - **It pre-existed, or the probe could not tell**: kept, unless every
+        ///   commit on it is on a remote, when deleting it loses nothing. That
+        ///   exception is for the container layout: `git clone --bare` copies every
+        ///   origin branch into `refs/heads`, so a branch opened from GitHub always
+        ///   "pre-existed", and keeping those left one stale branch behind per
+        ///   remote branch ever opened. It also deletes a user's own fully-pushed
+        ///   branch the workstream was created on; the remote still has it.
+        ///
+        /// `isOnRemotes` spawns git, so it is asked only in that last case.
+        nonisolated static func branchToDelete(
+            currentBranch: String?,
+            createdBranch: String?,
+            branchPreexisted: Bool?,
+            isOnRemotes: (String) -> Bool?
+        ) -> String? {
+            guard let currentBranch else { return nil }
+            if createdBranch == nil, branchPreexisted == nil {
+                return currentBranch
+            }
+            guard currentBranch == createdBranch else { return nil }
+            if branchPreexisted == false {
+                return currentBranch
+            }
+            return isOnRemotes(currentBranch) == true ? currentBranch : nil
         }
 
         /// Remove `worktreePath`, then `branch -D` `branchName` in the project —
@@ -456,7 +481,8 @@ extension Workstream {
                 )
                 let standardizedPath = URL(fileURLWithPath: worktreePath ?? projectDir).standardizedFileURL.path
                 let wsName = ws.name
-                let deletesBranch = purgeDeletesBranch(of: ws)
+                let createdBranch = ws.createdBranch
+                let branchPreexisted = ws.branchPreexisted
                 // Captured before detach retires it: `dispose` runs afterwards, in
                 // the task below, and must see the slot it is cleaning up after.
                 let slot = ws.slot
@@ -549,13 +575,18 @@ extension Workstream {
                                     projectDirectory: projectDir,
                                     slot: slot
                                 )
-                                if let branchName, !deletesBranch {
-                                    logger.notice("[Atelier] purge will keep branch \(branchName, privacy: .public): it existed before this workstream")
+                                let doomedBranch = branchToDelete(
+                                    currentBranch: branchName,
+                                    createdBranch: createdBranch,
+                                    branchPreexisted: branchPreexisted
+                                ) { Git.Operations.branchIsOnRemotes($0, at: projectDir) }
+                                if let branchName, doomedBranch == nil {
+                                    logger.notice("[Atelier] purge will keep branch \(branchName, privacy: .public): it is not one this workstream created")
                                 }
                                 removeWorktreeThenBranch(
                                     projectDirectory: projectDir,
                                     worktreePath: worktreePath,
-                                    branchName: deletesBranch ? branchName : nil,
+                                    branchName: doomedBranch,
                                     caller: "purge"
                                 )
                             }

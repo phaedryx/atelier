@@ -22,14 +22,21 @@ that lives only as `origin/<name>` **succeeds** and produces a worktree named fo
 while holding the base branch's code — and its `-b`-less fallback only rescues a *local* branch
 of the name.
 
-**Purge deletes only a branch Atelier cut.** That fallback, and adoption, land on a branch the
-user already had, and purge used to `branch -D` whatever branch the worktree was on.
-`Workstream.branchPreexisted` records it — `Launcher.launch` asks
-`Git.Operations.localBranchExists` before either worktree operation runs, `adopt` sets it
-outright — and `Archiver.purgeDeletesBranch` keeps a pre-existing branch. The fallback itself is
-unchanged. Unrecorded (`nil`, every workstream saved before the field) reads as Atelier's, which
-is how those were always purged. The orphan purge still deletes the branch: no workstream exists
-to have recorded anything.
+**Purge deletes only the branch Atelier cut, and only while the worktree is on it.** That
+fallback, and adoption, land on a branch the user already had, and purge used to `branch -D`
+whatever branch the worktree was on — including one the agent checked out later. Two fields record
+it. `Workstream.createdBranch` is set on the row at launch (the requested name, or the remote's
+branch) and is nil for adoption. `Workstream.branchPreexisted` comes from
+`Git.Operations.localBranchExists`, asked before either worktree operation runs, and is `true` for
+adoption and nil when the probe failed. `Archiver.branchToDelete` deletes the current branch only
+when it equals `createdBranch` and Atelier cut it. A pre-existing or unknown one is kept unless
+`branchIsOnRemotes` says a remote holds every commit on it: `git clone --bare` copies every origin
+branch into `refs/heads`, so in the container layout a branch opened from GitHub always
+"pre-existed", and keeping those stranded one stale branch per remote branch ever opened. The cost
+is that a user's own fully-pushed branch the workstream was created on is deleted locally; the
+remote still has it. Two fields rather than one so a failed probe (kept) and a workstream saved
+before either existed (both nil — deleted, as such workstreams always were) stay apart. The orphan
+purge has no record and still deletes the branch. The fallback itself is unchanged.
 
 `createWorktreeTrackingRemote` fetches the branch, then `worktree add --track -b <branch> <dir>
 origin/<branch>`. **In the `.bare` container layout the `-b` always fails and the fallback is the

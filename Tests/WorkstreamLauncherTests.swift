@@ -656,6 +656,7 @@ final class WorkstreamLauncherTests: XCTestCase {
 
         let posted = recorder.events[0].userInfo["workstream"] as? Workstream
         XCTAssertEqual(posted?.branchPreexisted, true)
+        XCTAssertNil(posted?.createdBranch, "adoption creates no branch")
     }
 
     /// A requested name matching a local branch adopts it — `createWorktree`'s
@@ -689,6 +690,41 @@ final class WorkstreamLauncherTests: XCTestCase {
         )
 
         XCTAssertEqual(recorder.events[1].userInfo["branchIsPreexisting"] as? Bool, false)
+    }
+
+    /// The branch is recorded on the row itself, at creation, so purge can tell
+    /// it from a branch checked out in the worktree later.
+    @MainActor
+    func testALaunchRecordsTheBranchItIsFor() async throws {
+        let launcher = makeLauncher([project(directory: "/repos/app")])
+        let recorder = Recorder()
+
+        _ = try await launcher.launch(
+            in: target(launcher, projectDirectory: "/repos/app"),
+            requestedName: "feat-ipc",
+            createWorktree: { _, _, _, name in "/repos/app/\(name)" }
+        )
+
+        XCTAssertEqual((recorder.events[0].userInfo["workstream"] as? Workstream)?.createdBranch, "feat-ipc")
+    }
+
+    /// For a remote branch the branch is the source's, not the label's.
+    @MainActor
+    func testALaunchOfARemoteBranchRecordsThatBranchRatherThanTheName() async throws {
+        let launcher = makeLauncher([project(directory: "/repos/app")])
+        let recorder = Recorder()
+
+        _ = try await launcher.launch(
+            in: target(launcher, projectDirectory: "/repos/app"),
+            requestedName: "adopt-renovate",
+            source: .existingRemoteBranch("renovate/npm-foo-1.x"),
+            createWorktree: { _, _, _, _ in "/repos/app/adopt-renovate" }
+        )
+
+        XCTAssertEqual(
+            (recorder.events[0].userInfo["workstream"] as? Workstream)?.createdBranch,
+            "renovate/npm-foo-1.x"
+        )
     }
 
     private func makeRepositoryWithBranch(_ branch: String) throws -> URL {

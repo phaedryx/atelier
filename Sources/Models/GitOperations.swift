@@ -2003,6 +2003,19 @@ extension Git {
             return run(args: ["rev-parse", "--verify", "--quiet", "refs/heads/\(name)"], in: path) != nil
         }
 
+        /// Whether every commit on local branch `name` is reachable from some
+        /// remote-tracking ref — so deleting the branch loses nothing — or nil when
+        /// git could not answer (no such branch, not a repository).
+        ///
+        /// With no remote at all nothing is reachable from one, so a branch with
+        /// any commit answers false: there is nowhere to recover it from.
+        static func branchIsOnRemotes(_ name: String, at path: String) -> Bool? {
+            guard let output = run(
+                args: ["rev-list", "-n", "1", "refs/heads/\(name)", "--not", "--remotes"], in: path
+            ) else { return nil }
+            return output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
         /// Delete a local branch by name.
         static func deleteLocalBranch(at path: String, branchName: String) -> Result<Void, Git.Failure> {
             runReporting(args: ["branch", "-D", branchName], in: path).map { _ in () }
