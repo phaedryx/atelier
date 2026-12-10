@@ -35,27 +35,33 @@ extension ProcessCompose {
         /// The bound check is a snapshot: it cannot reserve the port, so it avoids
         /// the common collision rather than every race.
         ///
-        /// **`ownPorts` are bound by this workstream's own run, and count as
-        /// free.** The plan is re-resolved on every workspace visit and every
-        /// `PhaseEnvironment.variables` call, usually while the stack it was
-        /// resolved *for* is up — so the probe meets the workstream's own server
-        /// on its own port, reads it as taken, and walks on. `WEB_PORT` then
-        /// named port+1 for the browser, every new tab and every check, with the
-        /// real server still on port. Callers pass the run's detected ports
-        /// (`RunState.Snapshot.detectedPorts`). No default, for the reason
+        /// **While the workstream's own run is live, each name keeps the value
+        /// the run was started with** (`livePorts`, from
+        /// `RunState.Snapshot.environmentPorts`). The plan is re-resolved on
+        /// every workspace visit and every `PhaseEnvironment.variables` call,
+        /// usually while the stack it was resolved *for* is up — so the probe
+        /// met the workstream's own server on its own port, read it as taken,
+        /// and walked on: `WEB_PORT` then named port+1 for the browser, every
+        /// new tab and every check, with the real server still on port.
+        ///
+        /// Per name, not per listener. An earlier version treated every port
+        /// the run was *detected* on as free for every name, which handed a
+        /// port the stack held for something else — an HMR socket, a sidecar —
+        /// to whichever name hashed onto it. A name the run was not started
+        /// with resolves as usual, and a live value now claimed by a `fixed:`
+        /// entry is not reused. No default, for the reason
         /// `PhaseEnvironment.variables` takes `slot:` without one: a new caller
         /// must not leave it out by accident.
         ///
-        /// The set is per workstream, not per variable — `atelier-run` detects
-        /// listeners, not which name each one answers to — so it widens "free"
-        /// for every assigned entry at once. `claimed` still keeps two names off
-        /// one number within a pass. The plan stays stateless on purpose: the
-        /// one piece of allocation state is `ATELIER_SLOT` (`Workstream.Slot`).
+        /// The plan stays stateless on purpose: the live values exist exactly
+        /// as long as the run does, in the snapshot `atelier-run` already
+        /// keeps. The one piece of allocation state is `ATELIER_SLOT`
+        /// (`Workstream.Slot`).
         static func resolve(
             _ config: ProcessCompose.PortsConfig,
             workingDirectory: String,
             isFree: (Int) -> Bool = Port.Allocator.isPortFree,
-            ownPorts: Set<Int>
+            livePorts: [String: Int]
         ) -> ProcessCompose.PortPlan {
             var values: [String: String] = [:]
             var claimed: Set<Int> = []
@@ -74,12 +80,16 @@ extension ProcessCompose {
 
             for entry in config.entries {
                 guard entry.kind == .assigned else { continue }
-                let port = Port.Allocator.availablePort(
-                    for: workingDirectory,
-                    salt: entry.name,
-                    claimed: claimed,
-                    isFree: { ownPorts.contains($0) || isFree($0) }
-                )
+                let port = if let live = livePorts[entry.name], !claimed.contains(live) {
+                    live
+                } else {
+                    Port.Allocator.availablePort(
+                        for: workingDirectory,
+                        salt: entry.name,
+                        claimed: claimed,
+                        isFree: isFree
+                    )
+                }
                 claimed.insert(port)
                 values[entry.name] = "\(port)"
                 if entry.isBrowser {

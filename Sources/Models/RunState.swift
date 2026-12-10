@@ -32,6 +32,32 @@ extension RunState {
         let detectedPorts: [Int]
         let selectedPort: Int?
         let startedAt: Date
+        /// The port-shaped variables this run was started with (`portValues`),
+        /// so a re-resolution while it is live keeps each name on the number
+        /// the running stack actually has — see `ProcessCompose.PortPlan.resolve`.
+        /// Optional because a snapshot from an older `atelier-run` lacks it.
+        var environmentPorts: [String: Int]?
+    }
+}
+
+extension RunState {
+    /// The variables in `environment` that could be a port: an uppercase
+    /// identifier whose value is a whole number in the unprivileged range.
+    ///
+    /// `atelier-run` cannot tell which variables `ports.yaml` declared — it
+    /// compiles three model files and no config parser — so it records every
+    /// port-shaped one and the app looks up only the names it declared. The
+    /// filter is what keeps the rest of the environment, which carries far more
+    /// than ports, out of a cache file.
+    static func portValues(in environment: [String: String]) -> [String: Int] {
+        environment.reduce(into: [:]) { ports, entry in
+            guard let first = entry.key.unicodeScalars.first,
+                  first == "_" || ("A" ... "Z").contains(first),
+                  entry.key.unicodeScalars.allSatisfy({ $0 == "_" || ("A" ... "Z").contains($0) || ("0" ... "9").contains($0) }),
+                  let port = Int(entry.value), (1024 ... 65535).contains(port)
+            else { return }
+            ports[entry.key] = port
+        }
     }
 }
 

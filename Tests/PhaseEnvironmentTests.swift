@@ -78,8 +78,8 @@ final class PhaseEnvironmentTests: XCTestCase {
     /// The unattended phases and every agent-spawn path resolve the plan here,
     /// while the workstream's own stack may be running. Its server holds its
     /// own port, so the plain probe walked past it and a verification check
-    /// got `WEB_PORT` + 1 — a port nothing listens on. The run's detected ports
-    /// (`RunState`) are the workstream's own.
+    /// got `WEB_PORT` + 1 — a port nothing listens on. The live run's snapshot
+    /// records the values it was started with (`RunState.Snapshot.environmentPorts`).
     func testAPortHeldByTheWorkstreamsOwnRunIsNotMovedOffIt() throws {
         try writePortsFile("""
         ports:
@@ -91,12 +91,47 @@ final class PhaseEnvironmentTests: XCTestCase {
 
         let workstreamID = UUID()
         try RunState.Store.write(
-            RunState.Snapshot(pid: getpid(), status: .running, detectedPorts: [hashed], selectedPort: hashed, startedAt: Date()),
+            RunState.Snapshot(
+                pid: getpid(), status: .running, detectedPorts: [hashed], selectedPort: hashed, startedAt: Date(),
+                environmentPorts: ["WEB_PORT": hashed]
+            ),
             for: workstreamID
         )
         defer { RunState.Store.remove(for: workstreamID) }
 
         XCTAssertEqual(variables(workstreamID: workstreamID)["WEB_PORT"], "\(hashed)")
+    }
+
+    /// The run's listeners are not free for every variable. A stack that also
+    /// holds another variable's hashed port — an HMR socket, a sidecar — used
+    /// to have that port handed to the other variable, because every detected
+    /// port counted as "ours" for every name. Only a name's own live value is.
+    func testAListenerTheRunHoldsIsNotHandedToAVariableItWasNotStartedWith() throws {
+        try writePortsFile("""
+        ports:
+          WEB_PORT: { assigned: true, browser: true }
+          TEST_PORT: { assigned: true }
+        """)
+        let web = Port.Allocator.port(for: worktree.path, salt: "WEB_PORT")
+        let test = Port.Allocator.port(for: worktree.path, salt: "TEST_PORT")
+        let webListener = try XCTUnwrap(PhaseEnvironmentTestListener(port: web), "port \(web) is already in use on this host")
+        defer { webListener.close() }
+        let sidecar = try XCTUnwrap(PhaseEnvironmentTestListener(port: test), "port \(test) is already in use on this host")
+        defer { sidecar.close() }
+
+        let workstreamID = UUID()
+        try RunState.Store.write(
+            RunState.Snapshot(
+                pid: getpid(), status: .running, detectedPorts: [web, test], selectedPort: web, startedAt: Date(),
+                environmentPorts: ["WEB_PORT": web]
+            ),
+            for: workstreamID
+        )
+        defer { RunState.Store.remove(for: workstreamID) }
+
+        let vars = variables(workstreamID: workstreamID)
+        XCTAssertEqual(vars["WEB_PORT"], "\(web)")
+        XCTAssertNotEqual(vars["TEST_PORT"], "\(test)", "the sidecar's port must not be handed to TEST_PORT")
     }
 
     /// The rest of the workstream identity, so a `dispose` process can name the

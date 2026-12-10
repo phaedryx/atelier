@@ -17,7 +17,7 @@ final class PortPlanTests: XCTestCase {
             config([ProcessCompose.PortEntry(name: "BFF_PORT", kind: .assigned, isBrowser: false)]),
             workingDirectory: worktree,
             isFree: allFree,
-            ownPorts: []
+            livePorts: [:]
         )
 
         XCTAssertEqual(plan.values["BFF_PORT"], "\(Port.Allocator.port(for: worktree, salt: "BFF_PORT"))")
@@ -28,7 +28,7 @@ final class PortPlanTests: XCTestCase {
             config([ProcessCompose.PortEntry(name: "RAILS_PORT", kind: .fixed(3005), isBrowser: false)]),
             workingDirectory: worktree,
             isFree: allFree,
-            ownPorts: []
+            livePorts: [:]
         )
 
         XCTAssertEqual(plan.values["RAILS_PORT"], "3005")
@@ -46,7 +46,7 @@ final class PortPlanTests: XCTestCase {
             ]),
             workingDirectory: worktree,
             isFree: allFree,
-            ownPorts: []
+            livePorts: [:]
         )
 
         XCTAssertEqual(plan.values["PINNED"], "\(hashed)")
@@ -56,8 +56,8 @@ final class PortPlanTests: XCTestCase {
     func testAssignedPortsDifferPerWorktree() {
         let entries = [ProcessCompose.PortEntry(name: "BFF_PORT", kind: .assigned, isBrowser: false)]
 
-        let a = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: worktree, isFree: allFree, ownPorts: [])
-        let b = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: "/tmp/atelier-test/worktree-b", isFree: allFree, ownPorts: [])
+        let a = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: worktree, isFree: allFree, livePorts: [:])
+        let b = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: "/tmp/atelier-test/worktree-b", isFree: allFree, livePorts: [:])
 
         XCTAssertNotEqual(a.values["BFF_PORT"], b.values["BFF_PORT"])
     }
@@ -67,8 +67,8 @@ final class PortPlanTests: XCTestCase {
     func testAssignedPortIsStableAcrossResolutions() {
         let entries = [ProcessCompose.PortEntry(name: "BFF_PORT", kind: .assigned, isBrowser: false)]
 
-        let first = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: worktree, isFree: allFree, ownPorts: [])
-        let second = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: worktree, isFree: allFree, ownPorts: [])
+        let first = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: worktree, isFree: allFree, livePorts: [:])
+        let second = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: worktree, isFree: allFree, livePorts: [:])
 
         XCTAssertEqual(first.values["BFF_PORT"], second.values["BFF_PORT"])
     }
@@ -80,7 +80,7 @@ final class PortPlanTests: XCTestCase {
             config([ProcessCompose.PortEntry(name: "BFF_PORT", kind: .assigned, isBrowser: false)]),
             workingDirectory: worktree,
             isFree: { $0 != hashed },
-            ownPorts: []
+            livePorts: [:]
         )
 
         XCTAssertEqual(plan.values["BFF_PORT"], "\(hashed + 1)")
@@ -89,16 +89,16 @@ final class PortPlanTests: XCTestCase {
     /// The workstream's own running server holds its own port, so the probe
     /// reads it as taken. Walking past it moved `WEB_PORT` to the next number on
     /// every workspace visit — the browser, every new tab and every check then
-    /// pointed at a port nothing listened on. A port the workstream's own run
-    /// was detected on is ours.
-    func testAPortTheWorkstreamsOwnRunHoldsIsKept() {
+    /// pointed at a port nothing listened on. While the run is live, a
+    /// variable keeps the value the run was started with.
+    func testAVariableKeepsTheValueItsLiveRunWasStartedWith() {
         let hashed = Port.Allocator.port(for: worktree, salt: "WEB_PORT")
 
         let plan = ProcessCompose.PortPlan.resolve(
             config([ProcessCompose.PortEntry(name: "WEB_PORT", kind: .assigned, isBrowser: true)]),
             workingDirectory: worktree,
             isFree: { $0 != hashed },
-            ownPorts: [hashed]
+            livePorts: ["WEB_PORT": hashed]
         )
 
         XCTAssertEqual(plan.values["WEB_PORT"], "\(hashed)")
@@ -115,16 +115,56 @@ final class PortPlanTests: XCTestCase {
             config([ProcessCompose.PortEntry(name: "WEB_PORT", kind: .assigned, isBrowser: false)]),
             workingDirectory: worktree,
             isFree: { $0 != hashed && $0 != hashed + 1 },
-            ownPorts: [hashed + 1]
+            livePorts: ["WEB_PORT": hashed + 1]
         )
 
         XCTAssertEqual(plan.values["WEB_PORT"], "\(hashed + 1)")
     }
 
+    /// A live value is only ever reused for its own name. A variable the run
+    /// was not started with — `ports.yaml` grew one mid-run — resolves as
+    /// usual, and walks past a port the run holds for something else.
+    func testAVariableTheRunWasNotStartedWithIsResolvedFresh() {
+        let web = Port.Allocator.port(for: worktree, salt: "WEB_PORT")
+        let test = Port.Allocator.port(for: worktree, salt: "TEST_PORT")
+
+        let plan = ProcessCompose.PortPlan.resolve(
+            config([
+                ProcessCompose.PortEntry(name: "WEB_PORT", kind: .assigned, isBrowser: false),
+                ProcessCompose.PortEntry(name: "TEST_PORT", kind: .assigned, isBrowser: false),
+            ]),
+            workingDirectory: worktree,
+            isFree: { $0 != web && $0 != test },
+            livePorts: ["WEB_PORT": web]
+        )
+
+        XCTAssertEqual(plan.values["WEB_PORT"], "\(web)")
+        XCTAssertNotEqual(plan.values["TEST_PORT"], "\(test)")
+    }
+
+    /// A live value that is now pinned by a `fixed:` entry is not reused:
+    /// two names on one number is the one thing the plan never does.
+    func testALiveValueAFixedEntryNowClaimsIsNotReused() {
+        let web = Port.Allocator.port(for: worktree, salt: "WEB_PORT")
+
+        let plan = ProcessCompose.PortPlan.resolve(
+            config([
+                ProcessCompose.PortEntry(name: "PINNED", kind: .fixed(web), isBrowser: false),
+                ProcessCompose.PortEntry(name: "WEB_PORT", kind: .assigned, isBrowser: false),
+            ]),
+            workingDirectory: worktree,
+            isFree: allFree,
+            livePorts: ["WEB_PORT": web]
+        )
+
+        XCTAssertEqual(plan.values["PINNED"], "\(web)")
+        XCTAssertNotEqual(plan.values["WEB_PORT"], "\(web)")
+    }
+
     func testAssignedPortsNeverCollideWithEachOther() {
         let entries = (1 ... 20).map { ProcessCompose.PortEntry(name: "PORT_\($0)", kind: .assigned, isBrowser: false) }
 
-        let plan = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: worktree, isFree: allFree, ownPorts: [])
+        let plan = ProcessCompose.PortPlan.resolve(config(entries), workingDirectory: worktree, isFree: allFree, livePorts: [:])
 
         XCTAssertEqual(Set(plan.values.values).count, entries.count)
     }
@@ -137,7 +177,7 @@ final class PortPlanTests: XCTestCase {
             ]),
             workingDirectory: worktree,
             isFree: allFree,
-            ownPorts: []
+            livePorts: [:]
         )
 
         XCTAssertEqual(plan.browserPort.map(String.init), plan.values["BFF_PORT"])
@@ -148,7 +188,7 @@ final class PortPlanTests: XCTestCase {
             config([ProcessCompose.PortEntry(name: "BFF_PORT", kind: .assigned, isBrowser: false)]),
             workingDirectory: worktree,
             isFree: allFree,
-            ownPorts: []
+            livePorts: [:]
         )
 
         XCTAssertNil(plan.browserPort)
@@ -163,7 +203,7 @@ final class PortPlanTests: XCTestCase {
             config([ProcessCompose.PortEntry(name: "OAUTH_PORT", kind: .fixed(4000), isBrowser: true)]),
             workingDirectory: worktree,
             isFree: allFree,
-            ownPorts: []
+            livePorts: [:]
         )
 
         XCTAssertEqual(plan.browserPort, 4000)
@@ -175,7 +215,7 @@ final class PortPlanTests: XCTestCase {
             config([ProcessCompose.PortEntry(name: "BFF_PORT", kind: .assigned, isBrowser: true)]),
             workingDirectory: worktree,
             isFree: allFree,
-            ownPorts: []
+            livePorts: [:]
         )
 
         XCTAssertFalse(plan.browserPortIsFixed)

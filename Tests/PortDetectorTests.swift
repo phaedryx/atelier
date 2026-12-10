@@ -145,6 +145,37 @@ final class PortDetectorTests: XCTestCase {
         XCTAssertNil(RunState.Store.load(for: workstreamID))
     }
 
+    /// `atelier-run` records the port values its run was started with, so a
+    /// re-resolution while the run is live keeps each name on its own number.
+    /// Only identifier-shaped names with a value in the unprivileged port range:
+    /// the environment carries far more than ports, and none of it belongs in
+    /// a cache file.
+    func testPortValuesAreTheNumericPortShapedVariablesOnly() {
+        let ports = RunState.portValues(in: [
+            "WEB_PORT": "41234",
+            "ATELIER_PORT": "40001",
+            "SHLVL": "1",
+            "HOME": "/Users/x",
+            "lower_case": "41000",
+            "TOO_BIG": "70000",
+            "NOT_A_NUMBER": "41000x",
+        ])
+        XCTAssertEqual(ports, ["WEB_PORT": 41234, "ATELIER_PORT": 40001])
+    }
+
+    /// A snapshot written by an `atelier-run` from before the field existed
+    /// still decodes, as a run with no recorded values.
+    func testASnapshotWithoutEnvironmentPortsStillDecodes() throws {
+        let json = """
+        {"pid": 1, "status": "running", "detectedPorts": [4000], "selectedPort": 4000, "startedAt": "2026-12-10T00:00:00Z"}
+        """
+        try FileManager.default.createDirectory(at: RunState.Store.directoryURL, withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: RunState.Store.fileURL(for: workstreamID))
+
+        let snapshot = try XCTUnwrap(RunState.Store.load(for: workstreamID))
+        XCTAssertNil(snapshot.environmentPorts)
+    }
+
     /// Defect B, from the consumer's side: with no `.stopped` snapshot ever written, a
     /// caller watching the store — `Port.Detector` — must still observe the run ending.
     /// Removing the file is the whole signal; this asserts that removal alone drives the

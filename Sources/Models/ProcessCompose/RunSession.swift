@@ -507,11 +507,12 @@ extension ProcessCompose {
                     return
                 }
                 // The workstream's own running server holds its own port; without
-                // this the probe walks past it on every visit. See `resolve`.
+                // the live run's values the probe walks past it on every visit.
+                // See `resolve`.
                 portPlan = ProcessCompose.PortPlan.resolve(
                     config,
                     workingDirectory: workingDirectory,
-                    ownPorts: ProcessCompose.PhaseEnvironment.ownRunPorts(workstreamID: workstreamID)
+                    livePorts: ProcessCompose.PhaseEnvironment.liveRunPorts(workstreamID: workstreamID)
                 )
             } catch {
                 logger.warning("ports.yaml: \(error.localizedDescription, privacy: .public)")
