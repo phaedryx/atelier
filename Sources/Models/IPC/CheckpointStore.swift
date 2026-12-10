@@ -27,9 +27,10 @@ extension IPC {
     /// an oversight: this is local state for the workstream, not a per-peer
     /// mailbox.
     ///
-    /// Not compiled into `AtelierMCP` — `project.yml:198-200` takes only
-    /// `IPCProtocol.swift` out of this directory for that target — because
-    /// only `IPC.Service` (the app target) ever touches this store.
+    /// Not compiled into `AtelierMCP` — that target's `includes:` in
+    /// `project.yml` takes only `IPCProtocol.swift` and `IPCToolRegistry.swift`
+    /// out of this directory — because only `IPC.Service` (the app target) ever
+    /// touches this store.
     enum CheckpointStore {
         private static let prefix = "atelier.sessionCheckpoint."
 

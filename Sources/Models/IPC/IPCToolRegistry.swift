@@ -321,8 +321,11 @@ extension IPC.Tool {
                 replyDeadline: IPC.ToolSpec.Deadline.immediate,
                 isSafeToReplay: false,
                 description: """
-                Take everything waiting in your inbox. Messages are deleted as they are
-                returned, so act on what you get. Check at natural boundaries — after
+                Take what is waiting in your inbox, oldest first. Messages are deleted as
+                they are returned, so act on what you get. A long backlog comes in batches:
+                the reply says when more are still queued, and another call reads them.
+                An inbox holds 100 unread messages; past that, senders are refused until
+                you read. Check at natural boundaries — after
                 finishing a task, before asking the user a question — because a message
                 can arrive at any point and nothing guarantees you will be interrupted
                 for it.
@@ -620,7 +623,7 @@ extension IPC.Tool {
                         name: "bypass_permissions",
                         kind: .boolean,
                         isRequired: false,
-                        description: "\"true\" to start the agent with --dangerously-skip-permissions. Omit for \"false\". Any other value is an error."
+                        description: "Omit to give the agent your own workstream's permission mode. \"false\" starts an agent that asks for permissions even if yours does not. \"true\" (--dangerously-skip-permissions) is accepted only when your workstream already runs that way: an agent cannot grant another more than it has. Any other value is an error."
                     ),
                 ]
             )
@@ -662,7 +665,7 @@ extension IPC.Tool {
                         name: "bypass_permissions",
                         kind: .boolean,
                         isRequired: false,
-                        description: "\"true\" to start the agent with --dangerously-skip-permissions. Omit for \"false\". Any other value is an error."
+                        description: "Omit to give the agent your own workstream's permission mode. \"false\" starts an agent that asks for permissions even if yours does not. \"true\" (--dangerously-skip-permissions) is accepted only when your workstream already runs that way: an agent cannot grant another more than it has. Any other value is an error."
                     ),
                 ]
             )
@@ -1617,9 +1620,16 @@ extension IPC {
         /// refusal, because a value that reads like it means something and does
         /// not is worse than no value.
         func boolean(_ name: String) throws -> Bool {
-            guard let given = raw[name] else { return false }
+            try optionalBoolean(name) ?? false
+        }
+
+        /// The same flag, with absent kept apart from `"false"` — for the one
+        /// argument whose default is not false but inherited
+        /// (`bypass_permissions`, see `IPC.Service.permittedBypass`).
+        func optionalBoolean(_ name: String) throws -> Bool? {
+            guard let given = raw[name] else { return nil }
             let value = given.trimmingCharacters(in: .whitespaces)
-            guard !value.isEmpty else { return false }
+            guard !value.isEmpty else { return nil }
             switch value {
             case "true": return true
             case "false": return false
@@ -1647,12 +1657,33 @@ extension IPC {
         /// `TaskSummary.tags(from:)` were byte-identical copies of this and now
         /// both call it — three spellings of one convention was the shape this
         /// file exists to end.
+        ///
+        /// **Commas separate; whitespace does not.** A check name is the
+        /// user's, from `verification.yaml`, and `unit tests` is a legal one
+        /// that the runner matches exactly. This used to split on whitespace
+        /// and on every quote and bracket too, so `checks: ["unit tests"]`
+        /// reached the runner as `unit` and `tests`. Text that decodes as a
+        /// JSON array is read as one, elements by `render`'s rules; anything
+        /// else is split on commas, each piece trimmed of whitespace and of the
+        /// brackets and quotes at its ends. A real JSON array never arrives
+        /// here as JSON — `strings(fromJSON:)` joins it with commas first — so
+        /// a comma inside one element is the one spelling this cannot keep.
         static func parseList(_ raw: String?) -> [String] {
             guard let raw else { return [] }
-            let separators = CharacterSet(charactersIn: ",[]\"'").union(.whitespacesAndNewlines)
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tokens: [String] = if trimmed.hasPrefix("["),
+                                      let data = trimmed.data(using: .utf8),
+                                      let array = try? JSONSerialization.jsonObject(with: data) as? [Any]
+            {
+                array.compactMap(render)
+            } else {
+                trimmed.split(separator: ",").map {
+                    $0.trimmingCharacters(in: CharacterSet(charactersIn: "[]\"'").union(.whitespacesAndNewlines))
+                }
+            }
             var seen: Set<String> = []
             var result: [String] = []
-            for token in raw.components(separatedBy: separators) where !token.isEmpty {
+            for token in tokens where !token.isEmpty {
                 if seen.insert(token).inserted {
                     result.append(token)
                 }
@@ -1678,7 +1709,7 @@ extension IPC {
         /// `String(describing:)` renders it **"1"** — which `boolean(_:)` then
         /// refuses, reporting `received "1"` for an argument the agent spelled
         /// `true`. An `NSArray` rendered as `"(\n    rspec,\n    rubocop\n)"`,
-        /// and `parseList` splits on `,[]"'` but not on parentheses, so
+        /// and `parseList` did not split on parentheses, so
         /// `start_verification(checks: ["rspec"])` reached the runner as
         /// `["(", "rspec", ")"]` and was refused for an undeclared check named
         /// `(`. `NSNull` became the literal `"<null>"`, so `line: null` came back

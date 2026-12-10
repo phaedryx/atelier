@@ -279,6 +279,29 @@ final class IPCTaskStoreTests: XCTestCase {
         XCTAssertEqual(task?.state, .pending)
     }
 
+    /// A closed terminal tab ends the agent running in it, so its claims can
+    /// never be finished. Matched case-insensitively for the reason the
+    /// workstream sweep is: the claim records `ATELIER_SURFACE_ID` as the
+    /// environment spells it, lowercased, and the tab hands over a `UUID`.
+    func test_releaseClaimsBySurface_revertsOnlyThatSurfacesClaims() async throws {
+        let surface = UUID()
+        _ = try await store.add(projectDirectory: projectA, path: "mine", name: "n", content: "x", tags: [], createdBySurfaceID: nil)
+        _ = try await store.add(projectDirectory: projectA, path: "theirs", name: "n", content: "x", tags: [], createdBySurfaceID: nil)
+        _ = try await store.add(projectDirectory: projectA, path: "done", name: "n", content: "x", tags: [], createdBySurfaceID: nil)
+        _ = try await store.claim(projectDirectory: projectA, path: "mine", surfaceID: surface.uuidString.lowercased(), workstreamID: workstream1)
+        _ = try await store.claim(projectDirectory: projectA, path: "theirs", surfaceID: surfaceY, workstreamID: workstream1)
+        _ = try await store.claim(projectDirectory: projectA, path: "done", surfaceID: surface.uuidString.lowercased(), workstreamID: workstream1)
+        _ = try await store.complete(projectDirectory: projectA, path: "done", surfaceID: surface.uuidString.lowercased())
+
+        let reverted = await store.releaseClaims(bySurfaceID: surface.uuidString)
+
+        XCTAssertEqual(reverted.map(\.path), ["mine"])
+        let all = await store.all(projectDirectory: projectA, pathPrefix: nil, tags: [])
+        XCTAssertEqual(all.first { $0.path == "mine" }?.state, .pending)
+        guard case .claimed = all.first(where: { $0.path == "theirs" })?.state else { return XCTFail("another surface's claim must stay") }
+        guard case .completed = all.first(where: { $0.path == "done" })?.state else { return XCTFail("a completed task must not be reverted") }
+    }
+
     func test_releaseClaims_searchesEveryProject() async throws {
         _ = try await store.add(projectDirectory: projectA, path: "p", name: "n", content: "x", tags: [], createdBySurfaceID: nil)
         _ = try await store.add(projectDirectory: projectB, path: "p", name: "n", content: "x", tags: [], createdBySurfaceID: nil)

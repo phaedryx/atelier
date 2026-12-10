@@ -112,6 +112,69 @@ final class CreateWorkstreamToolTests: XCTestCase {
         XCTAssertTrue(response.error?.contains("bypass_permissions") ?? false, "expected the argument error, got: \(response.error ?? "nil")")
     }
 
+    // MARK: - Permissions are inherited, never widened
+
+    /// An agent asking for `--dangerously-skip-permissions` from a workstream
+    /// that does not run with it is an escalation, and the refusal has to land
+    /// before the worktree exists. Cursor tabs have every atelier-ipc tool
+    /// allowlisted, so this call needs no human to approve it.
+    func test_bypassTrue_fromAnUnbypassedWorkstream_isRefusedAndCreatesNothing() async {
+        let mine = Workstream(name: "feat-ipc", bypassPermissions: false)
+        install([Project(name: "app", directory: "/repos/app", workstreams: [mine])])
+        let silence = SilenceCheck()
+
+        let response = await create(
+            ["bypass_permissions": "true"],
+            as: client(project: "/repos/app", workstreamID: mine.id)
+        )
+
+        XCTAssertNil(response.payload)
+        XCTAssertTrue(
+            response.error?.contains("bypass_permissions") ?? false,
+            "the refusal must name the argument: \(response.error ?? "nil")"
+        )
+        XCTAssertTrue(silence.posted.isEmpty, "an escalation must be refused before anything is created")
+    }
+
+    func test_permittedBypass_omitted_inheritsTheCallersWorkstream() throws {
+        let bypassed = Workstream(name: "a", bypassPermissions: true)
+        let prompted = Workstream(name: "b", bypassPermissions: false)
+        let target = Workstream.Launcher.target(for: Project(
+            name: "app", directory: "/repos/app", workstreams: [bypassed, prompted]
+        ))
+
+        XCTAssertTrue(try IPC.Service.permittedBypass(requested: nil, callerWorkstreamID: bypassed.id, in: target))
+        XCTAssertFalse(try IPC.Service.permittedBypass(requested: nil, callerWorkstreamID: prompted.id, in: target))
+    }
+
+    /// Narrowing is always allowed: a bypassing coordinator may spawn a worker
+    /// that asks.
+    func test_permittedBypass_false_narrows() throws {
+        let bypassed = Workstream(name: "a", bypassPermissions: true)
+        let target = Workstream.Launcher.target(for: Project(name: "app", directory: "/repos/app", workstreams: [bypassed]))
+
+        XCTAssertFalse(try IPC.Service.permittedBypass(requested: false, callerWorkstreamID: bypassed.id, in: target))
+    }
+
+    /// Asking for what the caller already has is not a widening.
+    func test_permittedBypass_true_fromABypassedWorkstream_isAllowed() throws {
+        let bypassed = Workstream(name: "a", bypassPermissions: true)
+        let target = Workstream.Launcher.target(for: Project(name: "app", directory: "/repos/app", workstreams: [bypassed]))
+
+        XCTAssertTrue(try IPC.Service.permittedBypass(requested: true, callerWorkstreamID: bypassed.id, in: target))
+    }
+
+    /// An agent Atelier did not launch has no permission level Atelier knows,
+    /// so it gets the prompting one — not the user's `+` default, which is a
+    /// choice about workstreams the *user* creates.
+    func test_permittedBypass_withoutACallerWorkstream_isFalse_andTrueIsRefused() throws {
+        let target = Workstream.Launcher.target(for: Project(name: "app", directory: "/repos/app"))
+
+        XCTAssertFalse(try IPC.Service.permittedBypass(requested: nil, callerWorkstreamID: nil, in: target))
+        XCTAssertFalse(try IPC.Service.permittedBypass(requested: nil, callerWorkstreamID: UUID(), in: target))
+        XCTAssertThrowsError(try IPC.Service.permittedBypass(requested: true, callerWorkstreamID: nil, in: target))
+    }
+
     // MARK: - Caller refusals
 
     func test_withoutAProjectList_refusesRatherThanGuessing() async {

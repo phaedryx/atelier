@@ -22,8 +22,9 @@ extension Whiteboard {
         /// Cap on the assembled digest.
         ///
         /// Not the 64KB `IPC.Store` limit, which a digest never crosses: it
-        /// travels as a tool answer rather than as a message, and the cap that
-        /// really binds a tool answer is `IPC.Server.maxFrameBytes`, at 1MB.
+        /// travels as a tool answer rather than as a message. Nothing caps a tool
+        /// answer on the wire — `IPC.Server.maxFrameBytes` checks only frames
+        /// the server receives — so this cap and the agent's context are it.
         ///
         /// **It was 8,000, and that number rested on a claim that is false at
         /// the size where it matters.** The argument was that the agent is asked

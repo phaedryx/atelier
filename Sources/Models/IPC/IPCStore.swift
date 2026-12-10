@@ -55,6 +55,9 @@ extension IPC {
         case unregisteredPeer
         case peerNotFound(UUID)
         case contentTooLarge
+        /// The recipient has `maxMessagesPerPeer` unread. Carries its name,
+        /// which is the thing the sender can act on.
+        case inboxFull(String)
 
         /// Agent-facing protocol text, not UI: these travel over the wire to a
         /// coding agent, so they are deliberately not localized.
@@ -66,6 +69,9 @@ extension IPC {
                 "Peer not found: \(id.uuidString). Use list_peers to see available peers."
             case .contentTooLarge:
                 "Message content exceeds maximum size (64KB)."
+            case let .inboxFull(name):
+                "Not delivered: \(name)'s inbox is full (100 unread messages) — it has not called "
+                    + "receive_messages in a while. Nothing already in it was lost; try again later."
             }
         }
     }
@@ -121,12 +127,18 @@ extension IPC {
             return nil
         }
 
-        /// Appends to an inbox, dropping the oldest entries past `maxMessagesPerPeer`.
-        private func appendCapped(_ message: Message, to recipientID: UUID) {
-            inbox[recipientID, default: []].append(message)
-            if let count = inbox[recipientID]?.count, count > maxMessagesPerPeer {
-                inbox[recipientID]?.removeFirst(count - maxMessagesPerPeer)
-            }
+        /// Whether a *peer* message to `recipientID` would overflow its inbox.
+        ///
+        /// **A full inbox refuses the new message; it never evicts an old one.**
+        /// It used to drop the oldest past `maxMessagesPerPeer` while the newest
+        /// sender was told "Delivered" — so the sender of the evicted message,
+        /// told the same thing earlier, was told something false and could never
+        /// find out. A refusal goes to the one sender who can do something
+        /// about it. Atelier's own notices (`deliverSystemMessage`) are exempt:
+        /// they are bounded by the runs and tasks that produce them, and losing
+        /// a verdict to somebody else's chatter is the worse outcome.
+        private func isFull(_ recipientID: UUID) -> Bool {
+            (inbox[recipientID]?.count ?? 0) >= maxMessagesPerPeer
         }
 
         // MARK: - Peers
@@ -202,11 +214,12 @@ extension IPC {
         func sendMessage(from senderID: UUID, to recipientID: UUID, content: String) throws -> Message {
             guard content.utf8.count <= maxContentSize else { throw Error.contentTooLarge }
             guard aliveOrPurge(senderID) != nil else { throw Error.unregisteredPeer }
-            guard aliveOrPurge(recipientID) != nil else { throw Error.peerNotFound(recipientID) }
+            guard let recipient = aliveOrPurge(recipientID) else { throw Error.peerNotFound(recipientID) }
+            guard !isFull(recipientID) else { throw Error.inboxFull(recipient.name) }
 
             let now = Date()
             let message = Message(id: UUID(), from: .peer(senderID), to: recipientID, content: content, timestamp: now)
-            appendCapped(message, to: recipientID)
+            inbox[recipientID, default: []].append(message)
 
             peers[senderID]?.lastSeen = now
             peers[recipientID]?.lastSeen = now
@@ -215,23 +228,25 @@ extension IPC {
         }
 
         /// Delivers to every alive peer except the sender, returning what was sent.
+        /// A recipient whose inbox is full is skipped (see `isFull`); the caller
+        /// tells the sender by comparing the audience with what came back.
         ///
-        /// `recipients` narrows the audience — the caller passes the peers the
-        /// sender is actually allowed to reach, since project scoping is the app's
-        /// business and not something this store can see.
-        func broadcast(from senderID: UUID, content: String, to recipients: [UUID]? = nil) throws -> [Message] {
+        /// `recipients` is the audience, and it is required: the caller passes the
+        /// peers the sender is actually allowed to reach, since project scoping is
+        /// the app's business and not something this store can see. It used to
+        /// default to every peer, which made "forgot to scope" a cross-project
+        /// broadcast rather than a compile error.
+        func broadcast(from senderID: UUID, content: String, to recipients: [UUID]) throws -> [Message] {
             guard content.utf8.count <= maxContentSize else { throw Error.contentTooLarge }
             guard aliveOrPurge(senderID) != nil else { throw Error.unregisteredPeer }
 
             let now = Date()
             var messages: [Message] = []
-            let audience = recipients ?? Array(peers.keys)
-
-            for recipientID in audience where recipientID != senderID {
-                guard aliveOrPurge(recipientID) != nil else { continue }
+            for recipientID in recipients where recipientID != senderID {
+                guard aliveOrPurge(recipientID) != nil, !isFull(recipientID) else { continue }
 
                 let message = Message(id: UUID(), from: .peer(senderID), to: recipientID, content: content, timestamp: now)
-                appendCapped(message, to: recipientID)
+                inbox[recipientID, default: []].append(message)
                 peers[recipientID]?.lastSeen = now
                 messages.append(message)
             }
@@ -259,8 +274,9 @@ extension IPC {
             guard content.utf8.count <= maxContentSize else { throw Error.contentTooLarge }
             guard aliveOrPurge(recipientID) != nil else { return nil }
 
+            // Not capped — see `isFull`.
             let message = Message(id: UUID(), from: .system(label), to: recipientID, content: content, timestamp: Date())
-            appendCapped(message, to: recipientID)
+            inbox[recipientID, default: []].append(message)
             return message
         }
 
@@ -272,12 +288,29 @@ extension IPC {
         /// Read-then-acknowledge was the obvious alternative and is worse: agents
         /// don't reliably send the ack, so inboxes only grow and stale messages get
         /// re-read. `requeue` covers the one failure this loses to.
-        func receiveMessages(for peerID: UUID) -> [Message] {
+        ///
+        /// `maxBytes` bounds one read by content size, oldest first, and leaves
+        /// the rest queued in order — always at least one message, so nothing
+        /// can block the inbox. The service passes a budget because a whole
+        /// inbox (100 × 64KB) in one tool result is far past what an MCP client
+        /// shows, and this read deletes what it returns.
+        func receiveMessages(for peerID: UUID, maxBytes: Int = .max) -> [Message] {
             guard aliveOrPurge(peerID) != nil else { return [] }
 
             let now = Date()
-            let messages = inbox[peerID] ?? []
-            inbox[peerID] = []
+            let waiting = inbox[peerID] ?? []
+            var taken = 0
+            var bytes = 0
+            for message in waiting {
+                let size = message.content.utf8.count
+                if taken > 0, bytes + size > maxBytes {
+                    break
+                }
+                bytes += size
+                taken += 1
+            }
+            let messages = Array(waiting.prefix(taken))
+            inbox[peerID] = Array(waiting.dropFirst(taken))
             peers[peerID]?.lastSeen = now
 
             var seenSenders: Set<UUID> = []
@@ -301,11 +334,9 @@ extension IPC {
             guard aliveOrPurge(peerID) != nil else { return }
             guard !messages.isEmpty else { return }
 
-            var combined = messages + (inbox[peerID] ?? [])
-            if combined.count > maxMessagesPerPeer {
-                combined.removeFirst(combined.count - maxMessagesPerPeer)
-            }
-            inbox[peerID] = combined
+            // Nothing is trimmed: these were already accepted once, and a
+            // refusal-on-full inbox never evicts (see `isFull`).
+            inbox[peerID] = messages + (inbox[peerID] ?? [])
         }
 
         /// Messages waiting for `peerID`. A pure read: no `lastSeen` bump and no

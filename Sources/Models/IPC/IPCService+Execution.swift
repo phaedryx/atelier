@@ -8,9 +8,10 @@ extension IPC.Service {
 
     /// Default and ceiling for a log tail.
     ///
-    /// The ceiling is not tuning: one unbounded line is enough to reach
-    /// `IPC.Server.maxFrameBytes`, and `ExecutionLogs.trimmed`'s byte budget
-    /// is the second bound. Clamped rather than refused — a caller asking for
+    /// The ceiling is not tuning: one unbounded line could make a reply of any
+    /// size — nothing caps an outbound response (`IPC.Server.maxFrameBytes`
+    /// checks only frames the server *receives*) — so `ExecutionLogs.trimmed`'s
+    /// byte budget is the second bound. Clamped rather than refused — a caller asking for
     /// more lines than exist is not making a mistake, and the cap is
     /// Atelier's bound rather than the project's.
     private static let defaultLogTail = 100

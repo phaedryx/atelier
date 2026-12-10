@@ -253,16 +253,14 @@ func renderPeers(_ peers: [IPC.PeerInfo]) -> String {
 /// Renders a payload as the plain text an agent reads.
 func renderText(_ payload: IPC.Payload?) -> String {
     switch payload {
-    case let .peers(peers):
-        return renderPeers(peers)
     case let .peerList(list):
         let header = list.callerGroup.map { "You: group=\($0)" } ?? "You: no group"
         return header + "\n" + renderPeers(list.peers)
     case let .peer(peer):
         return renderPeer(peer)
-    case let .messages(messages):
+    case let .messages(messages, remaining):
         guard !messages.isEmpty else { return "No new messages." }
-        return messages.map { message in
+        let rendered = messages.map { message in
             // A message from Atelier itself reports its reserved label in both
             // fields — there is no peer id, because there is no peer to reply to.
             let attribution = message.from == message.fromName
@@ -270,6 +268,11 @@ func renderText(_ payload: IPC.Payload?) -> String {
                 : "\(message.fromName) (\(message.from))"
             return "From \(attribution), \(message.sentSecondsAgo)s ago:\n\(message.content)"
         }.joined(separator: "\n\n")
+        guard remaining > 0 else { return rendered }
+        // Said last, where an agent finishing the batch will read it: the rest
+        // are still queued, not lost, and one more call fetches them.
+        return rendered + "\n\n\(remaining) more message\(remaining == 1 ? " is" : "s are") still in your inbox "
+            + "— this reply was cut to fit. Call receive_messages again to read them."
     case let .tabs(tabs):
         guard !tabs.isEmpty else { return "This workstream has no tabs." }
         return tabs.map { tab in
@@ -516,8 +519,10 @@ final class IPCBridge {
     /// listens on a new port with a new token.
     private var endpoint: IPC.Endpoint?
     /// The identity `register_peer` handed this session. Sent with every later
-    /// request, so a reconnect renames the same peer instead of stranding its
-    /// inbox behind a dead id.
+    /// request, so a second `register_peer` renames the same peer instead of
+    /// minting another. Dropped whenever the connection is lost — the app
+    /// retires a peer when its socket closes, and a restarted app never saw it —
+    /// so the next call registers afresh (see `call` and `ensureRegistered`).
     private var peerID: String?
     /// What this session registered as, replayed after a reconnect so the agent
     /// does not have to notice that Atelier restarted.
@@ -599,8 +604,15 @@ final class IPCBridge {
         // Atelier went away mid-session — almost always a restart during
         // development. Reconnect so the rest of the session works, whether or
         // not this particular call can be retried.
+        //
+        // The peer id goes with the endpoint, here and not only after a
+        // successful reconnect: if Atelier is still down, the next call's
+        // `ensureRegistered` sees no endpoint to compare, and a kept id makes it
+        // return early — so the session would speak to the restarted app as a
+        // peer its empty store never saw.
         transport.disconnect()
         endpoint = nil
+        peerID = nil
         if let failure = connect() {
             return .failed("Atelier closed the IPC connection. \(failure)")
         }
@@ -608,7 +620,6 @@ final class IPCBridge {
         // A restarted app has an empty store, so the peer id from before is
         // meaningless. Re-register under the same name before retrying.
         if tool != .registerPeer, let registration {
-            peerID = nil
             _ = attempt(tool: .registerPeer, arguments: registration)
         }
 

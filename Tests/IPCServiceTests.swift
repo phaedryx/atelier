@@ -156,7 +156,7 @@ final class IPCServiceTests: XCTestCase {
         XCTAssertTrue(response.error?.contains("Peer not found") == true, "got \(response.error ?? "nil")")
 
         let received = await call(.receiveMessages, as: client(project: projectB, peerID: stranger))
-        guard case let .messages(messages) = received.payload else { return XCTFail("expected messages") }
+        guard case let .messages(messages, _) = received.payload else { return XCTFail("expected messages") }
         XCTAssertTrue(messages.isEmpty, "a cross-project send must not land in the inbox")
     }
 
@@ -175,14 +175,59 @@ final class IPCServiceTests: XCTestCase {
         _ = await call(.sendMessage, ["to": recipient, "content": "the plan is ready"], as: client(project: projectA, peerID: sender))
 
         let first = await call(.receiveMessages, as: client(project: projectA, peerID: recipient))
-        guard case let .messages(messages) = first.payload else { return XCTFail("expected messages") }
+        guard case let .messages(messages, _) = first.payload else { return XCTFail("expected messages") }
         XCTAssertEqual(messages.count, 1)
         XCTAssertEqual(messages.first?.content, "the plan is ready")
         XCTAssertEqual(messages.first?.fromName, "planner")
 
         let second = await call(.receiveMessages, as: client(project: projectA, peerID: recipient))
-        guard case let .messages(again) = second.payload else { return XCTFail("expected messages") }
+        guard case let .messages(again, _) = second.payload else { return XCTFail("expected messages") }
         XCTAssertTrue(again.isEmpty, "delete-on-read: a message must not be returned twice")
+    }
+
+    /// A read is cut to a byte budget and says how many are left, so an
+    /// agent knows to call again rather than believing it has read everything.
+    func test_receiveMessages_overTheBudget_reportsWhatIsStillQueued() async throws {
+        let sender = try await register(name: "planner", project: projectA)
+        let recipient = try await register(name: "builder", project: projectA)
+        let big = String(repeating: "x", count: 40000)
+        for _ in 0 ..< 3 {
+            let sent = await call(.sendMessage, ["to": recipient, "content": big], as: client(project: projectA, peerID: sender))
+            XCTAssertNil(sent.error)
+        }
+
+        let first = await call(.receiveMessages, as: client(project: projectA, peerID: recipient))
+        guard case let .messages(messages, remaining) = first.payload else { return XCTFail("expected messages") }
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(remaining, 2)
+    }
+
+    /// The sender is told, rather than told "Delivered" for a message the
+    /// store then could not keep.
+    func test_sendMessage_toAFullInbox_isRefusedNamingTheRecipient() async throws {
+        let sender = try await register(name: "planner", project: projectA)
+        let recipient = try await register(name: "builder", project: projectA)
+        for i in 0 ..< 100 {
+            _ = await call(.sendMessage, ["to": recipient, "content": "m\(i)"], as: client(project: projectA, peerID: sender))
+        }
+
+        let response = await call(.sendMessage, ["to": recipient, "content": "one more"], as: client(project: projectA, peerID: sender))
+        XCTAssertNil(response.payload)
+        XCTAssertTrue(response.error?.contains("builder's inbox is full") ?? false, "got \(response.error ?? "nil")")
+    }
+
+    func test_broadcast_namesTheRecipientsWhoseInboxWasFull() async throws {
+        let sender = try await register(name: "planner", project: projectA)
+        let full = try await register(name: "swamped", project: projectA)
+        _ = try await register(name: "free", project: projectA)
+        for i in 0 ..< 100 {
+            _ = await call(.sendMessage, ["to": full, "content": "m\(i)"], as: client(project: projectA, peerID: sender))
+        }
+
+        let response = await call(.broadcast, ["content": "hello"], as: client(project: projectA, peerID: sender))
+        guard case let .text(answer) = response.payload else { return XCTFail("expected text, got \(response.error ?? "nil")") }
+        XCTAssertTrue(answer.hasPrefix("Delivered to 1 peer."), answer)
+        XCTAssertTrue(answer.contains("Not delivered to swamped"), answer)
     }
 
     // MARK: - Broadcast
@@ -197,11 +242,11 @@ final class IPCServiceTests: XCTestCase {
         XCTAssertEqual(text, "Delivered to 1 peer.")
 
         let siblingInbox = await call(.receiveMessages, as: client(project: projectA, peerID: sibling))
-        guard case let .messages(delivered) = siblingInbox.payload else { return XCTFail("expected messages") }
+        guard case let .messages(delivered, _) = siblingInbox.payload else { return XCTFail("expected messages") }
         XCTAssertEqual(delivered.first?.content, "standup in five")
 
         let strangerInbox = await call(.receiveMessages, as: client(project: projectB, peerID: stranger))
-        guard case let .messages(none) = strangerInbox.payload else { return XCTFail("expected messages") }
+        guard case let .messages(none, _) = strangerInbox.payload else { return XCTFail("expected messages") }
         XCTAssertTrue(none.isEmpty)
     }
 
@@ -217,9 +262,9 @@ final class IPCServiceTests: XCTestCase {
         guard case let .text(text) = response.payload else { return XCTFail("expected text") }
         XCTAssertEqual(text, "Delivered to 1 peer.")
 
-        guard case let .messages(got) = await call(.receiveMessages, as: client(project: projectA, peerID: sibling)).payload else { return XCTFail() }
+        guard case let .messages(got, _) = await call(.receiveMessages, as: client(project: projectA, peerID: sibling)).payload else { return XCTFail() }
         XCTAssertEqual(got.first?.content, "blue standup")
-        guard case let .messages(none) = await call(.receiveMessages, as: client(project: projectA, peerID: plain)).payload else { return XCTFail() }
+        guard case let .messages(none, _) = await call(.receiveMessages, as: client(project: projectA, peerID: plain)).payload else { return XCTFail() }
         XCTAssertTrue(none.isEmpty)
     }
 
@@ -611,7 +656,7 @@ final class IPCServiceTests: XCTestCase {
         _ = await call(.completeTask, ["path": "p"], as: client(project: projectA, surfaceID: claimerSurface))
 
         let received = await call(.receiveMessages, as: client(project: projectA, peerID: creatorPeer.id, surfaceID: creatorSurface))
-        guard case let .messages(messages) = received.payload else { return XCTFail("expected messages") }
+        guard case let .messages(messages, _) = received.payload else { return XCTFail("expected messages") }
         XCTAssertEqual(messages.count, 1)
         XCTAssertEqual(messages.first?.from, IPC.TaskSummary.sender)
         XCTAssertTrue(messages.first?.content.contains("p") == true)
@@ -649,7 +694,7 @@ final class IPCServiceTests: XCTestCase {
         XCTAssertNil(replay.error, "a same-surface replay must still answer success")
 
         let received = await call(.receiveMessages, as: client(project: projectA, peerID: creatorPeer.id, surfaceID: creatorSurface))
-        guard case let .messages(messages) = received.payload else { return XCTFail("expected messages") }
+        guard case let .messages(messages, _) = received.payload else { return XCTFail("expected messages") }
         XCTAssertEqual(messages.count, 1, "a replayed complete_task must not produce a second notice")
     }
 

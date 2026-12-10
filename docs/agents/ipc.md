@@ -12,7 +12,7 @@ checks rather than a comment:
 |---|---|---|
 | Messaging | `register_peer`, `list_peers`, `send_message`, `receive_messages`, `broadcast`, `get_peer_status` | none needed — text between agents, nothing a user can see |
 | Workspace reads | `list_tabs`, `read_review_comments`, `check_verification`, `list_verification_checks`, `list_processes`, `read_process_logs`, `read_whiteboard`, `get_session_checkpoint`, `get_initialization_state`, `get_shortcut_story` | none needed — answers about the caller's own workstream |
-| Workspace actions | `open_agent_tab`, `open_editor`, `open_tab`, `close_tab`, `request_attention`, `create_workstream`, `create_shortcut_workstream`, `start_verification`, `start_execution`, `stop_execution`, `start_process`, `stop_process`, `restart_process`, `whiteboard_add`, `whiteboard_update`, `whiteboard_delete`, `update_session_checkpoint` | see below |
+| Workspace actions | `open_agent_tab`, `open_editor`, `open_tab`, `close_tab`, `request_attention`, `create_workstream`, `create_shortcut_workstream`, `start_verification`, `start_execution`, `stop_execution`, `start_process`, `stop_process`, `restart_process`, `whiteboard_add`, `whiteboard_add_layout`, `whiteboard_update`, `whiteboard_delete`, `update_session_checkpoint` | see below |
 | Project tasks | `add_task`, `get_pending_tasks`, `list_tasks`, `claim_task`, `complete_task`, `fail_task` | see "The project task queue" below — project-scoped, and ungated for a third reason distinct from the two above |
 
 The messaging six were once the whole enum. Calix's IPC core is the same six, and everything it
@@ -77,7 +77,9 @@ lives in `IPCToolRegistry.swift`, which is one of the two files from `Models/IPC
 into `AtelierMCP`,
 so the helper calls it and the app's tests assert it. The rule is that each JSON type gets
 the spelling this surface's own readers already parse — a boolean becomes `"true"`/`"false"`,
-an array becomes the comma-separated form `parseList` takes (elements by the same rules), an
+an array becomes the comma-separated form `parseList` takes (elements by the same rules; commas
+are its only separator, so a check named `unit tests` survives — it used to split on whitespace
+too), an
 object becomes compact JSON, and **null is dropped**, because "absent" is what a null
 argument means and every optional read here treats absent and empty alike. It replaced
 `value as? String ?? String(describing: value)`, whose comment claimed a non-string was
@@ -412,6 +414,27 @@ naming:
   the project, then the agent preconditions, **then** the fetch, so a caller that could never have
   succeeded spends no Shortcut round trip learning it.
 
+**An agent may narrow permissions and never widen them** (`IPC.Service.permittedBypass`).
+Both create tools take `bypass_permissions`, and it used to be read straight off the request:
+any agent could start a workstream whose agent ran with `--dangerously-skip-permissions`. That
+is not a one-off grant — the flag is persisted on the `Workstream`, so every respawn of its
+Coding Agent and every `open_agent_tab` in it (`agentTabPlan` reads `workstream.bypassPermissions`)
+inherits it. And it needed no human: `IPC.CursorPermissions` allowlists every atelier-ipc tool
+for Cursor, so a Cursor agent could escalate unattended. The "no approval gate" argument at the
+top of this file is that every workspace tool acts within the caller's own trust level; this was
+the one argument that let a caller raise it, which is why the fix is a ceiling rather than a gate.
+
+The ceiling is the caller's own workstream, read from the launcher `Target`'s
+`existingWorkstreams` exactly as `inheritedGroup` reads the group. Omitted inherits it; `"false"`
+narrows (a bypassing coordinator may spawn a worker that asks); `"true"` is accepted only when
+the caller already has it and is otherwise refused before anything exists on disk. A caller with
+no workstream in the project — an agent Atelier did not launch — has a ceiling of **false**, not
+the `atelier.bypassPermissions` default: that default is the user's choice for workstreams *they*
+create with `+`, and honouring it here would hand a bypassing agent to any process that can
+reach the socket. The argument is kept rather than removed because narrowing is useful and an
+omitted argument now means "inherit", which `ToolArguments.optionalBoolean` keeps apart from
+`"false"`. Do not reintroduce a path that takes the value from the request unclamped.
+
 **The story read is injected** (`Service.setStoryFetch`), for the reason `WorktreeCreator` is
 injected on `launch`: this handler's whole job is the order it does things in, and none of that is
 assertable if reaching the first guard costs a network round trip.
@@ -425,10 +448,10 @@ working key but hide the button" — chrome, not capability. The token is the re
 a missing or revoked one arrives as `Shortcut.Error`'s own message, which is the only thing that
 says which of the two it is.
 
-**`create_workstream` inherits `bootstrap`'s policy by not touching it.** Creating a
-workstream runs the project's `bootstrap` namespace — the thing `PhasePolicy.plan` exists to
-decide. The
-handler never calls `AsyncSetupService.setupExistingWorktree`. It posts `.workstreamCreated`,
+**`create_workstream` inherits initialization's policy by not touching it.** Creating a
+workstream runs the project's `initialization.yaml` steps (`Sources/WorktreeSetup/`; the old
+`bootstrap` namespace is gone, and `PhasePolicy` now gates `dispose` alone). The handler never
+runs those steps itself. It posts `.workstreamCreated`,
 does the git work off the main thread, and posts `.workstreamWorktreeReady`; `ContentView`'s
 handler for that notification is what calls `Initialization.Runner`. Those three notifications are
 the seam, and going through them is also what gets path persistence, the HeadWatcher, the
@@ -698,6 +721,20 @@ list) and a **check's name**, which is the user's and unbounded — a 200KB name
 `verification.yaml` is legal YAML. And a run that finished having run **nothing** must never
 render as a pass, which is what the run-level notice above is for.
 
+**An inbox refuses when full; it never evicts, and a read is cut to a byte budget.** The store
+holds 100 unread messages per peer. It used to drop the oldest past that while telling the
+newest sender "Delivered" — so the evicted message's sender, told the same thing earlier, had been
+told something false and could never learn it. `send_message` now fails with
+`IPC.Error.inboxFull` naming the recipient, and `broadcast` delivers to the rest and names the
+full ones. Atelier's own notices (`deliverSystemMessage`) are exempt, because a verdict lost to
+somebody's chatter is the worse outcome and they are bounded by the runs and tasks that produce
+them; `requeue` trims nothing either, since those messages were already accepted once. And
+`receive_messages` drains at most `IPC.Service.receiveBudgetBytes` (64KB, one message's cap) of
+content per call, always at least one message, leaving the rest queued in order:
+`Payload.messages` carries `remaining` and the helper ends the reply by saying how many are left.
+It used to drain all 100 at once — up to 6.4MB in one tool result, past what an MCP client shows,
+from a read that deletes what it returns.
+
 Two agents in one worktree is a supported shape, not a mistake — `/ping-pong`-style pairing
 wants it. They are distinguishable because every Atelier-launched terminal exports its own
 `ATELIER_SURFACE_ID`, which `IPC.Service.PeerContext` carries and `PeerInfo.surfaceID` reports.
@@ -776,6 +813,13 @@ externally — the view's Stop button renders only when a run is up, and `close_
 bumps `runGeneration`. Those two callers need `stop()` unconditional once their own question is
 answered, so the guard belongs at the third caller.
 
+**`startExecution` checks both guards twice — before and after resolving the config.**
+`resolved(for:)` suspends (the resolution runs detached, off the main actor), so two starts
+could both pass the first check and both reach `session.start`, which does not guard `runStarted`
+either: two runs, the later replacing the first's surface.
+`ExecutionBridgeTests.test_start_twoConcurrentStarts_produceOneRun` pins it. The second check sits
+immediately before `session.start` with no `await` between; keep it there.
+
 **Every tool is on the `mainActorWork` (60s) tier, never `immediate`.**
 `ProcessCompose.Client.requestTimeout` is 15 seconds, which is exactly what `immediate` is, so a
 tool on that tier would have the helper abandon a call that was about to answer. The control
@@ -799,8 +843,9 @@ a check's output exists only in a Ghostty surface Atelier keeps no copy of, so t
 send, while process-compose keeps its logs and serves them over the same control socket. The tail
 is bounded twice — a line count (100 default, 1000 ceiling, clamped rather than refused) and a
 64KB byte budget trimmed oldest-first, which says when it cut. The store's 64KB message cap is
-**not** what binds: a tool response is not an inbox message. `IPC.Server.maxFrameBytes` and the
-agent's own context are.
+**not** what binds: a tool response is not an inbox message. Nor is `IPC.Server.maxFrameBytes`,
+which checks only frames the server *receives* — no outbound reply is capped anywhere — so the
+byte budget and the agent's own context are the only bounds.
 
 ### The Info tab's two reads
 
@@ -965,6 +1010,21 @@ non-detached distinction itself; a plain `Task` is enough here because this has 
 workstream with no claims, makes the call a genuine no-op, so neither archive path needs a new
 precondition to add it safely.
 
+**A second hook, and it is not the one the paragraph above rules out: a closed terminal tab.**
+An `open_agent_tab` peer that claims a task and then has its tab closed — by the user's `⌘W`, by
+its spawner's `close_tab`, or by its shell exiting — is gone for good, but the workstream lives on,
+so the sweep above never ran and the task stayed claimed for the rest of the session.
+`WorkspaceModel.removeTab` now calls `IPC.Service.releaseTaskClaims(bySurface:)` fire-and-forget
+for every `.terminal` tab it removes, which reverts that surface's claims to pending
+(`TaskStore.releaseClaims(bySurfaceID:)`, case-insensitive for the same lowercased-environment
+reason). This is compatible with the surface-id decision rather than an exception to it: a
+reconnect preserves the surface, which is why peer release must never un-claim, while a closed tab
+*is* the surface ending — nothing can come back on it. It is safe because a terminal tab's agent
+dies with its tab: only the Coding Agent tab is tmux-wrapped, and it is permanent, so `removeTab`
+never removes it. `removeTab` is the hook rather than `TerminalSurfaceCache.removeSurface`, which
+also runs for a respawn of the same surface. No completion notice is posted, the same as the
+workstream sweep.
+
 **`add_task` is the one non-replayable tool in this group, alongside `create_workstream`.**
 Every other tool here is `isSafeToReplay == true` (each tool's `ToolSpec` in `IPCToolRegistry.swift`): a same-surface
 replay of `claim_task`/`complete_task`/`fail_task` is a defined no-op, a different-surface replay
@@ -990,8 +1050,8 @@ were considered and declined, not overlooked:
 - **No approval gate.** Restated from above: nothing here executes code, spawns a process, or
   touches the user's files or git state. Adding one needs a reason that survives the comparison
   to the two existing ungated groups, not just "it's new."
-- **No claim TTL or heartbeat.** A claim lives until `complete_task`, `fail_task`, or the owning
-  workstream is torn down. A time-based expiry needs a policy for "how long is too long" that
+- **No claim TTL or heartbeat.** A claim lives until `complete_task`, `fail_task`, the claimer's
+  terminal tab closing, or the owning workstream being torn down. A time-based expiry needs a policy for "how long is too long" that
   nothing in the reported incident calls for, and risks yanking a claim out from under a peer
   doing genuinely slow work.
 - **No task deletion or editing.** `add_task` creates; nothing removes a completed or failed

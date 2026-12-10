@@ -835,21 +835,29 @@ final class WorkspaceActions {
             ? URL(fileURLWithPath: trimmed).standardizedFileURL
             : root.appendingPathComponent(trimmed).standardizedFileURL
 
-        // Compare path components, not string prefixes: "/repo/app" is not
-        // inside "/repo/ap", but a prefix test says it is.
-        let rootParts = root.pathComponents
-        guard candidate.pathComponents.count > rootParts.count,
-              Array(candidate.pathComponents.prefix(rootParts.count)) == rootParts
-        else {
-            throw IPC.ToolError.invalidArgument(
-                name: "path",
-                reason: "must be inside this workstream's worktree (\(root.path))."
-            )
+        /// Compare path components, not string prefixes: "/repo/app" is not
+        /// inside "/repo/ap", but a prefix test says it is.
+        func isInside(_ candidate: URL, _ root: URL) -> Bool {
+            let rootParts = root.pathComponents
+            return candidate.pathComponents.count > rootParts.count
+                && Array(candidate.pathComponents.prefix(rootParts.count)) == rootParts
         }
+        let outside = IPC.ToolError.invalidArgument(
+            name: "path",
+            reason: "must be inside this workstream's worktree (\(root.path))."
+        )
+        guard isInside(candidate, root) else { throw outside }
         guard fileExists(candidate.path) else {
             throw IPC.ToolError.invalidArgument(name: "path", reason: "no such file: \(candidate.path)")
         }
-        return candidate.pathComponents.dropFirst(rootParts.count).joined(separator: "/")
+        // Lexical containment is not enough: `escape -> /etc/passwd` inside the
+        // worktree passes it, and the editor follows the link. So both sides are
+        // resolved — the root too, since a worktree under `/tmp` or another
+        // linked directory resolves elsewhere — and contained again. A path
+        // that does not exist resolves to itself, which is what the fake paths
+        // in the unit tests rely on. The answer keeps the name the caller used.
+        guard isInside(candidate.resolvingSymlinksInPath(), root.resolvingSymlinksInPath()) else { throw outside }
+        return candidate.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
     }
 }
 

@@ -23,12 +23,6 @@ extension IPC {
         /// budgeting.
         private static let maxQuotedLength = 300
 
-        // MARK: - Arguments
-
-        /// The tags in a `tags` argument, in the order given, without
-        /// duplicates. Empty means no filter. Same parsing convention as
-        /// `VerificationSummary.checks(from:)` — an argument is always text
-        /// however a model chose to spell a list.
         // MARK: - The completion/failure notice
 
         /// The notice posted to a task's creator when it completes or fails.

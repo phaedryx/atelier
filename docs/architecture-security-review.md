@@ -380,7 +380,14 @@ build setting and is empty by default, so a plain build reports nothing.
 
 - Clipboard write: filters to `text/plain` MIME type only
 - Clipboard read: handled via Ghostty callbacks with proper thread synchronization
-- No arbitrary clipboard access
+- Program-initiated reads (OSC 52, Kitty clipboard protocol) follow the user's ghostty
+  `clipboard-read` setting. Under the default `ask` they are **denied**, since Atelier has no
+  prompt to show; under `allow` they succeed without one. User pastes and writes stay
+  prompt-free (`TerminalClipboardPolicy`, `Sources/Terminal/TerminalApp.swift`).
+- This line used to read "No arbitrary clipboard access", which was false: every read was
+  completed as already confirmed, which skipped `clipboard-read`, so any program in any terminal
+  (something an agent ran, or a remote host over ssh) could read the clipboard with one escape
+  sequence.
 
 ### 7.13 Logging & Telemetry
 

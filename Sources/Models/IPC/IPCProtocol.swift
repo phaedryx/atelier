@@ -664,9 +664,10 @@ extension IPC {
         /// Default byte budget for a tail.
         ///
         /// A tool response is **not** an `IPC.Store` message, so the store's 64KB
-        /// cap does not bind here — but `IPC.Server.maxFrameBytes` (1MB) and the
-        /// agent's own context both do, and one unbounded line is enough to reach
-        /// either.
+        /// cap does not bind here — and nothing else does either:
+        /// `IPC.Server.maxFrameBytes` checks only inbound frames, so this budget
+        /// is the only bound between one unbounded log line and the agent's own
+        /// context.
         static let defaultBudgetBytes = 65_536
 
         /// Trim a tail to a byte budget, dropping **oldest first** — a tail is
@@ -858,10 +859,12 @@ extension IPC {
     }
 
     enum Payload: Codable {
-        case peers([PeerInfo])
         case peerList(PeerList)
         case peer(PeerInfo)
-        case messages([MessageInfo])
+        /// The messages this read drained, and how many are still queued
+        /// behind them — non-zero when the read hit
+        /// `IPC.Service.receiveBudgetBytes`.
+        case messages([MessageInfo], remaining: Int)
         case tabs([TabInfo])
         case reviewComments([ReviewCommentInfo])
         case verificationRun(VerificationRunInfo)

@@ -51,6 +51,31 @@ private final class StubProcessClient: ProcessCompose.Controlling, @unchecked Se
     }
 }
 
+/// Holds each caller until `parties` have arrived, or two seconds pass — so a
+/// test that never exercises the race fails on `allArrived` rather than hanging.
+private final class Barrier: @unchecked Sendable {
+    private let condition = NSCondition()
+    private let parties: Int
+    private var arrived = 0
+
+    init(parties: Int) {
+        self.parties = parties
+    }
+
+    var allArrived: Bool {
+        condition.withLock { arrived >= parties }
+    }
+
+    func arriveAndWait() {
+        condition.lock()
+        defer { condition.unlock() }
+        arrived += 1
+        condition.broadcast()
+        let deadline = Date().addingTimeInterval(2)
+        while arrived < parties, condition.wait(until: deadline) {}
+    }
+}
+
 @MainActor
 final class ExecutionBridgeTests: XCTestCase {
     private let workstreamID = UUID(uuidString: "CCCCCCCC-DDDD-EEEE-FFFF-000000000000")!
@@ -227,6 +252,44 @@ final class ExecutionBridgeTests: XCTestCase {
         } catch {
             XCTAssertEqual(error.localizedDescription, IPC.ExecutionFailure.alreadyRunning.localizedDescription)
         }
+    }
+
+    /// Two starts both pass the guards, then both suspend in the off-main
+    /// resolution. Checked only before that `await`, each resumed and called
+    /// `session.start`, and `RunSession.start` does not guard `runStarted` —
+    /// so one agent's replay-free `start_execution` and a second agent's (or
+    /// the user's press) produced two runs, the later replacing the first's
+    /// surface.
+    func test_start_twoConcurrentStarts_produceOneRun() async {
+        let session = session()
+        let barrier = Barrier(parties: 2)
+        let resolved = resolution(plan: .literal("bin/dev"))
+        let target = target()
+        let bridge = IPC.ExecutionBridge(
+            runSession: { _ in session },
+            target: { _ in target },
+            client: { _ in StubProcessClient() },
+            resolution: { _ in
+                barrier.arriveAndWait()
+                return resolved
+            }
+        )
+
+        let workstreamID = workstreamID
+        @MainActor func started() async -> Bool {
+            do {
+                _ = try await bridge.startExecution(in: workstreamID, processes: [])
+                return true
+            } catch {
+                return false
+            }
+        }
+        async let first = started()
+        async let second = started()
+        let results = await [first, second]
+
+        XCTAssertEqual(results.filter(\.self).count, 1, "exactly one of two concurrent starts may run: \(results)")
+        XCTAssertTrue(barrier.allArrived, "the race was not exercised: both starts must reach the resolution")
     }
 
     func test_start_refusesWhenThereIsNothingToRun() async {

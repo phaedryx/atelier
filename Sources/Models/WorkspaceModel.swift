@@ -237,6 +237,12 @@ final class WorkspaceModel: ObservableObject {
             browserTitles.removeValue(forKey: id)
         case let .terminal(id):
             terminalTitles.removeValue(forKey: id)
+            // A terminal tab's agent dies with it — only the permanent Coding
+            // Agent tab is tmux-wrapped — so a task it claimed can never be
+            // finished. Every close path comes through here (⌘W, `close_tab`,
+            // a shell exiting, `reconcile`). Fire-and-forget, the shape the
+            // archive paths use for the workstream-wide sweep.
+            Task { await IPC.Service.shared.releaseTaskClaims(bySurface: id) }
         case let .editor(id):
             editorFilePaths.removeValue(forKey: id)
             editorDirtyState.removeValue(forKey: id)
