@@ -57,6 +57,9 @@ final class TerminalView: NSView {
     /// the registry's — the clipboard callbacks reach the main thread
     /// synchronously, so nothing can free the surface underneath them.
     private(set) nonisolated(unsafe) var surface: ghostty_surface_t?
+    /// A focus claim made on attach that has not been resolved yet, holding
+    /// whether the container was fresh. See `requestFocusOnAttach`.
+    fileprivate(set) var pendingFocusClaim: Bool?
     /// The id of the *surface* this view hosts, which is the workstream's id
     /// only for the Coding Agent tab — every other surface is derived from it.
     ///
@@ -249,6 +252,9 @@ final class TerminalView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if pendingFocusClaim != nil {
+            DispatchQueue.main.async { [weak self] in self?.resolvePendingFocusClaim() }
+        }
         guard let surface else { return }
 
         if let screen = window?.screen {
@@ -861,5 +867,69 @@ extension NSScreen {
             return 0
         }
         return screenNumber.uint32Value
+    }
+}
+
+// MARK: - Focus on attach
+
+extension TerminalView {
+    /// Ask for the keyboard because this view was just attached to a container.
+    ///
+    /// Resolved one runloop turn later, and again from `viewDidMoveToWindow` if
+    /// the view had no window yet. This is the only claim that is retried: the
+    /// old code claimed on every `updateNSView`, which was a retry loop by
+    /// accident, and the first attach at launch depended on it.
+    func requestFocusOnAttach(isFreshContainer: Bool) {
+        pendingFocusClaim = isFreshContainer
+        DispatchQueue.main.async { [weak self] in self?.resolvePendingFocusClaim() }
+    }
+
+    func resolvePendingFocusClaim() {
+        guard let isFreshContainer = pendingFocusClaim else { return }
+        let responderIsFieldEditor = (window?.firstResponder as? NSTextView)?.isFieldEditor == true
+        switch TerminalFocusPolicy.attachDecision(
+            isFreshContainer: isFreshContainer,
+            isInWindow: window != nil,
+            responderIsFieldEditor: responderIsFieldEditor
+        ) {
+        case .claim:
+            pendingFocusClaim = nil
+            window?.makeFirstResponder(self)
+        case .waitForWindow:
+            return
+        case .skip:
+            pendingFocusClaim = nil
+        }
+    }
+}
+
+/// When a terminal surface's view takes the keyboard without being asked.
+///
+/// Only on attach — the surface moving into a container — and only for a call
+/// site passing `isFocused: true`. Agent and terminal tabs do; the Execution
+/// tab's process-compose terminal passes `false` and never claims.
+///
+/// The two bail-outs are deliberately different. **No window yet** keeps the
+/// claim pending, because that is launch or a fresh workstream and the view will
+/// arrive in a moment. **A text field has the keyboard** drops the claim for
+/// good, but only for a *replacement* — a respawn or retry under a container
+/// that already held a view, which happens behind the user's back while they
+/// may be typing a rename. A *fresh* container is the user navigating (a tab
+/// or workstream switch, often from the palette, whose own field still has the
+/// keyboard at that moment), so it claims regardless; collapsing the two would
+/// either strand the keyboard after a palette command or steal it mid-rename.
+enum TerminalFocusPolicy {
+    enum Decision: Equatable {
+        case claim
+        case waitForWindow
+        case skip
+    }
+
+    static func attachDecision(isFreshContainer: Bool, isInWindow: Bool, responderIsFieldEditor: Bool) -> Decision {
+        guard isInWindow else { return .waitForWindow }
+        if !isFreshContainer, responderIsFieldEditor {
+            return .skip
+        }
+        return .claim
     }
 }

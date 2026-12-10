@@ -5,6 +5,14 @@ import AppKit
 import SwiftUI
 
 struct CommandPaletteView: View {
+    /// Whether dismissing the palette hands the keyboard back to what had it
+    /// before. "Unclaimed" means the palette's own field still has it, or
+    /// nothing does; anything else claimed it on purpose after the palette
+    /// opened, and wins.
+    nonisolated static func shouldRestoreResponder(previousIsInWindow: Bool, keyboardIsUnclaimed: Bool) -> Bool {
+        previousIsInWindow && keyboardIsUnclaimed
+    }
+
     let registry: CommandRegistry
     let context: PaletteContext
     let onDismiss: () -> Void
@@ -95,11 +103,21 @@ struct CommandPaletteView: View {
         .onDisappear {
             didDisappear = true
             // Hand the keyboard back to whatever had it, or the terminal the
-            // palette was opened over stays keyboard-dead until it is clicked.
-            // A command that focuses something of its own (New Terminal, say)
-            // claims the responder after this runs, so it still wins.
-            guard let previousResponder else { return }
-            paletteWindow?.makeFirstResponder(previousResponder)
+            // palette was opened over stays keyboard-dead until it is clicked —
+            // but only if that is still a place to type, and only if nothing
+            // claimed the keyboard since. A command that switches tab or
+            // workstream attaches a new surface that claims it, and that claim
+            // can land before or after this runs; restoring then would hand the
+            // keyboard to the old tab's now-detached terminal.
+            guard let window = paletteWindow, let previousResponder else { return }
+            let current = window.firstResponder
+            guard Self.shouldRestoreResponder(
+                previousIsInWindow: (previousResponder as? NSView).map { $0.window === window }
+                    ?? (previousResponder === window),
+                keyboardIsUnclaimed: current == nil || current === window
+                    || (current as? NSTextView)?.isFieldEditor == true
+            ) else { return }
+            window.makeFirstResponder(previousResponder)
         }
         .onExitCommand(perform: onDismiss)
         .onChange(of: query) {

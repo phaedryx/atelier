@@ -8,16 +8,23 @@ keyboard shortcut tables that have to be reconciled by hand.
 - **Settings** use `@AppStorage` (UserDefaults), keyed as `atelier.*`
 - **Terminal surfaces** cached in `TerminalSurfaceCache` (keyed by UUID)
 - **A terminal surface takes the keyboard on attach and nowhere else**
-  (`TerminalFocusPolicy`). `TerminalSurfaceView.updateNSView` runs on every
-  geometry change and every `surfaceCache` publish — a respawn in *any*
-  workstream, a retry, a verification start — and it used to call
-  `makeFirstResponder` on each, so typing in the palette or a sidebar rename
-  jumped into Claude's input. Attach (the surface moving into a new container: a
-  tab or workstream switch, or an on-screen respawn) still claims, but yields to
-  an active field editor. `isFocused` is hardcoded `true` at every call site, so
-  there is no false→true edge and none is tracked. An explicit ask — ⌘↩, a
-  sidebar row click — goes through `.focusAgent`, whose receiver claims the
-  agent surface itself, because with Agent already active nothing attaches.
+  (`TerminalFocusPolicy`, `TerminalView.requestFocusOnAttach`).
+  `TerminalSurfaceView.updateNSView` runs on every geometry change and every
+  `surfaceCache` publish — a respawn in *any* workstream, a retry, a verification
+  start — and it used to call `makeFirstResponder` on each, so typing in the
+  palette or a sidebar rename jumped into Claude's input. That loop was also an
+  accidental *retry*, and two things leaned on it, so the attach claim now
+  carries both explicitly: with no window yet (launch, a new workstream) it stays
+  pending and `viewDidMoveToWindow` resolves it; and the palette's dismissal no
+  longer restores the old responder over a claim, or to a terminal a tab switch
+  detached (`CommandPaletteView.shouldRestoreResponder`). A *fresh* container (a
+  tab or workstream switch) claims even from a text field, because a palette
+  command's switch happens while the palette's field has the keyboard; a
+  *replacement* (respawn, retry) yields to one. `isFocused` is `true` for the
+  agent and terminal tabs and `false` for Execution's process-compose terminal,
+  which never claims — do not drop the parameter. An explicit ask — ⌘↩, a sidebar
+  row click — goes through `.focusAgent`, whose receiver claims the agent surface
+  itself, because with Agent already active nothing attaches.
 - **`TerminalView.workstreamID` is a *surface* id**, and only the Coding Agent tab's is also a
   workstream id — every other surface is `derivedUUID(from: workstreamID, salt:)`.
   `.terminalTitleChanged` posts that field and its receiver keys tab titles by surface id, so the

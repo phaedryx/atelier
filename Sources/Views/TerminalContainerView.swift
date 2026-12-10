@@ -2543,6 +2543,10 @@ private struct TerminalSurfaceView: NSViewRepresentable {
         )
 
         let isAttaching = terminalView.superview !== container
+        // A container with nothing in it was just made: this representable is
+        // new, which is a tab or workstream switch. One already holding a view
+        // is having its surface replaced underneath it — a respawn or a retry.
+        let isFreshContainer = container.subviews.isEmpty
         if isAttaching {
             terminalView.removeFromSuperview()
             container.subviews.forEach { $0.removeFromSuperview() }
@@ -2569,32 +2573,10 @@ private struct TerminalSurfaceView: NSViewRepresentable {
         // verification start — and claiming on each of those pulled the
         // keyboard out of the palette or a rename field into the agent's input.
         // An explicit ask (⌘↩, a sidebar click) goes through `.focusAgent`.
-        if isAttaching {
-            let isFocused = isFocused
-            DispatchQueue.main.async {
-                guard let window = terminalView.window else { return }
-                let responderIsFieldEditor = (window.firstResponder as? NSTextView)?.isFieldEditor == true
-                guard TerminalFocusPolicy.shouldClaimFocus(
-                    isAttaching: isAttaching,
-                    isFocused: isFocused,
-                    responderIsFieldEditor: responderIsFieldEditor
-                ) else { return }
-                window.makeFirstResponder(terminalView)
-            }
+        // See `TerminalFocusPolicy` for what the claim yields to and retries on.
+        if isAttaching, isFocused {
+            terminalView.requestFocusOnAttach(isFreshContainer: isFreshContainer)
         }
-    }
-}
-
-/// When a terminal surface's view takes the keyboard without being asked.
-///
-/// `isFocused` is a request, not a state: every call site passes `true`, so
-/// there is no false→true edge to react to and none is tracked. What is left is
-/// the attach — the surface moving into this view's container, which is a tab
-/// or workstream switch, or a respawn on screen — and even that yields to a
-/// field editor, because a text field with the keyboard is the user typing.
-enum TerminalFocusPolicy {
-    static func shouldClaimFocus(isAttaching: Bool, isFocused: Bool, responderIsFieldEditor: Bool) -> Bool {
-        isAttaching && isFocused && !responderIsFieldEditor
     }
 }
 
