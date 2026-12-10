@@ -152,7 +152,7 @@ final class IPCVerificationToolsTests: XCTestCase {
             as: client(surfaceID: surfaceID, workstreamID: workstreamID)
         )
         guard case let .peer(peer) = response.payload else {
-            throw XCTSkip("register_peer failed: \(String(describing: response.error))")
+            throw TestFailure("register_peer failed: \(String(describing: response.error))")
         }
         return client(surfaceID: surfaceID, peerID: peer.id, workstreamID: workstreamID)
     }

@@ -59,13 +59,23 @@ enum LaunchLogger {
         AppConstants.cacheDirectory.appendingPathComponent("logs", isDirectory: true)
     }
 
-    static func logFileURL(for workstreamID: UUID) -> URL {
-        logsDirectoryURL.appendingPathComponent("\(workstreamID.uuidString.lowercased()).log")
+    // `directory` and `defaults` are for tests and nothing else. Under XCTest
+    // `logsDirectoryURL` is the `atelier-tests` cache every concurrent test host
+    // on the machine shares, and the test host is the debug app, so its
+    // `.standard` defaults are the developer's own debug settings. A test that
+    // wiped either reached outside itself.
+
+    static func logFileURL(for workstreamID: UUID, in directory: URL = logsDirectoryURL) -> URL {
+        directory.appendingPathComponent("\(workstreamID.uuidString.lowercased()).log")
     }
 
     /// Append a log entry to the workstream's log file. No-op when detailedLogging is disabled.
-    static func log(_ entry: LaunchLogEntry) {
-        guard UserDefaults.standard.bool(forKey: "atelier.detailedLogging") else { return }
+    static func log(
+        _ entry: LaunchLogEntry,
+        in directory: URL = logsDirectoryURL,
+        defaults: UserDefaults = .standard
+    ) {
+        guard defaults.bool(forKey: "atelier.detailedLogging") else { return }
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -74,10 +84,9 @@ enum LaunchLogger {
         else { return }
         line += "\n"
 
-        let dir = logsDirectoryURL
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        let fileURL = logFileURL(for: entry.workstreamID)
+        let fileURL = logFileURL(for: entry.workstreamID, in: directory)
         if FileManager.default.fileExists(atPath: fileURL.path) {
             if let handle = try? FileHandle(forWritingTo: fileURL) {
                 handle.seekToEndOfFile()
@@ -90,8 +99,8 @@ enum LaunchLogger {
     }
 
     /// Delete the log file for a workstream. Called during archive cleanup.
-    static func removeLog(for workstreamID: UUID) {
-        let fileURL = logFileURL(for: workstreamID)
+    static func removeLog(for workstreamID: UUID, in directory: URL = logsDirectoryURL) {
+        let fileURL = logFileURL(for: workstreamID, in: directory)
         try? FileManager.default.removeItem(at: fileURL)
     }
 }

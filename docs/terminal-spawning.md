@@ -1,7 +1,12 @@
 # Terminal Spawning Architecture
 
-How Atelier spawns terminals, delivers commands to Ghostty, and manages
-the coding agent and the run session in both tmux and non-tmux modes.
+> **Status: partly verified.** Checked against the code on 2026-12-09: every
+> file path and named symbol below exists, and the setup surface and its tmux
+> role, which no longer exist, have been removed. The tmux socket and cache
+> directory are `AppConstants.appID` — `atelier-debug` in a debug build, not the
+> `atelier` the wrapping example shows. The finer detail (flag lists, tmux
+> config values, the exact wrapping strings) was not re-verified line by line;
+> read the cited source before relying on it.
 
 ## How Ghostty Receives a Command
 
@@ -48,8 +53,8 @@ prevent session inheritance from a parent tmux.
 `DevCommand.Resolver` resolves it — the per-workstream override, else the
 `execution.process-compose.yaml` located for the project — and it only starts when the
 user clicks "Start". A project's `prepare` phase runs headless
-through `ProcessCompose.PhaseExecutor` rather than in a surface; see the process-compose section
-of `AGENTS.md`.
+through `ProcessCompose.PhaseExecutor` rather than in a surface; see
+`docs/agents/execution-and-config.md`.
 
 If the atelier-run launcher is available, the command is wrapped as:
 
@@ -59,7 +64,7 @@ atelier-run --workstream-id <uuid> -- shell -lic 'command'
 
 The launcher `exec`s the user's command (preserving PID and PTY) while forking a
 monitor child that polls for listening TCP ports via `proc_*` APIs and writes
-state to `~/Library/Caches/atelier/run-state/<workstream-id>.json`.
+state to `~/Library/Caches/<appID>/run-state/<workstream-id>.json`.
 
 ## Tmux Mode vs Non-Tmux Mode
 
@@ -82,9 +87,9 @@ shell -lc "exec sh -c '
 
 Key details:
 
-- **Dedicated socket** `-L atelier` isolates from the user's tmux.
-- **Session naming**: `atelier/project/workstream/role` where role is
-  `agent`, `setup`, or `run`.
+- **Dedicated socket** `-L <appID>` isolates from the user's tmux.
+- **Session naming**: `<appID>/project/workstream/role` where role is
+  `agent` or `run`.
 - **`new-session -A`** attaches to an existing session if present, providing
   persistence across app restarts.
 - **Env vars** are passed via `-e` flags on the tmux command.
@@ -113,7 +118,6 @@ Surfaces are cached by UUID in `TerminalSurfaceCache`. IDs are deterministic:
 | Type | Surface ID |
 |------|------------|
 | Agent | workstreamID directly |
-| Setup | `derived(workstreamID, "env-setup-0")` |
 | Run | `derived(workstreamID, "env-run-{generation}")` |
 | Terminal tabs | `derived(workstreamID, "terminal-{count}")` |
 
@@ -142,12 +146,13 @@ surfaces auto-respawn on close; terminal tabs close and remove themselves.
 |------|------|
 | `Sources/Terminal/TerminalApp.swift` | Ghostty app lifecycle, runtime callbacks |
 | `Sources/Terminal/TerminalView.swift` | NSView hosting Ghostty surface, input handling |
-| `Sources/Views/Workspace/TerminalContainerView.swift` | Tab management, surface cache, command building |
+| `Sources/Views/TerminalContainerView.swift` | Tab management, surface cache, command building |
 | `Sources/Models/CommandBuilder.swift` | Shell command escaping and construction |
 | `Sources/Models/TmuxSession.swift` | Tmux session naming, command wrapping, config |
 | `Sources/Models/DevCommand.swift` | Resolves the dev command (override, else process-compose) |
 | `Sources/Models/ProcessCompose/PhaseRunner.swift` | Builds the process-compose command for each phase |
-| `Sources/Views/Workspace/EnvironmentTabView.swift` | UI for the run pane, launch logic |
+| `Sources/Views/ExecutionTabView.swift` | UI for the run pane |
+| `Sources/Models/ProcessCompose/RunSession.swift` | The per-workstream run session and its launch |
 | `Sources/Models/RunLauncher.swift` | atelier-run binary discovery and command wrapping |
 | `Sources/Launcher/main.swift` | Port monitor implementation |
 | `Sources/Models/WorkstreamEnvironment.swift` | Environment variable injection |

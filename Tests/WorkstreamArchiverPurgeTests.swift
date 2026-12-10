@@ -209,20 +209,7 @@ final class WorkstreamArchiverPurgeTests: XCTestCase {
 
     @discardableResult
     private func runGit(_ args: [String], in dir: URL, file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = args
-        process.currentDirectoryURL = dir
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            XCTFail("could not launch git \(args.joined(separator: " ")): \(error)", file: file, line: line)
-            return false
-        }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+        TestGit.run(args, in: dir, file: file, line: line)?.succeeded ?? false
     }
 
     // MARK: - What a purge must not leave behind

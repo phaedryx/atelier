@@ -5,6 +5,27 @@
 import XCTest
 
 final class IPCProtocolTests: XCTestCase {
+    /// The suite launches real `atelier-mcp` helpers, and a helper finds the app
+    /// only through this file. Without an override every suite on the machine
+    /// shares one `atelier-tests/ipc.json`, and a stopping server deletes it.
+    func test_endpointFile_followsTheTestOverride_underXCTest() {
+        let environment = [
+            "XCTestConfigurationFilePath": "/tmp/x.xctestconfiguration",
+            IPC.Endpoint.testOverrideVariable: "/tmp/private/ipc.json",
+        ]
+        XCTAssertEqual(IPC.Endpoint.fileURL(environment: environment).path, "/tmp/private/ipc.json")
+    }
+
+    /// Outside a test the override is ignored, so it adds nothing a shipping
+    /// helper can be steered by.
+    func test_endpointFile_ignoresTheOverride_outsideXCTest() {
+        let environment = [IPC.Endpoint.testOverrideVariable: "/tmp/private/ipc.json"]
+        XCTAssertEqual(
+            IPC.Endpoint.fileURL(environment: environment),
+            AppConstants.cacheDirectory.appendingPathComponent("ipc.json")
+        )
+    }
+
     func test_identity_comesFromTheInheritedEnvironment() {
         let surfaceID = UUID().uuidString
         let workstreamID = UUID().uuidString

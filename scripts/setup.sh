@@ -165,8 +165,9 @@ setup_ghostty() {
 # checkout's bundle instead of rebuilding it.
 #
 # **This step cannot fail the run, and that is the point of it being its own
-# step.** It is purely a shortcut: `dev.sh build` runs `scripts/build-editor.sh`
-# when the bundle is missing, so every way this can go wrong — nothing to copy
+# step.** It is purely a shortcut: `dev.sh build` always runs
+# `scripts/build-editor.sh`, which rebuilds whenever the bundle is missing or
+# older than `editor/`'s sources, so every way this can go wrong — nothing to copy
 # from, or a copy that breaks halfway — has the same correct answer, which is to
 # leave it to the build. Setup steps halt on the first failure, so if this
 # reported one, a machine with no seed bundle would never reach `build` at all.
@@ -187,9 +188,10 @@ setup_editor() {
     fi
 
     # Staged, then moved into place. A `cp -R` straight onto the real path can
-    # leave a partial bundle carrying an `index.html`, which is the one file
-    # `dev.sh build` checks for — so a half-copy would suppress the rebuild that
-    # is supposed to be the fallback, and the editor would load broken.
+    # leave a partial bundle carrying a fresh `index.html`, which is the file
+    # build-editor.sh dates the bundle by — so a half-copy would look current,
+    # suppress the rebuild that is supposed to be the fallback, and the editor
+    # would load broken.
     #
     # `cp -R` rather than `rsync -a` on purpose: build-editor.sh decides by
     # mtime, and preserved times would look older than a freshly checked-out

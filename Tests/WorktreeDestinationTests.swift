@@ -59,7 +59,6 @@ final class WorktreeDestinationTests: XCTestCase {
         let container = try makeBareContainer(named: "app")
         git(["worktree", "add", "-b", "main", "main"], in: container)
         let mainWorktree = container.appendingPathComponent("main")
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: mainWorktree.path))
 
         let destination = Git.Operations.worktreeDestination(
             projectPath: mainWorktree.path,
@@ -152,15 +151,12 @@ final class WorktreeDestinationTests: XCTestCase {
     }
 
     @discardableResult
-    private func git(_ args: [String], in dir: URL) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = args
-        process.currentDirectoryURL = dir
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try? process.run()
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+    private func git(
+        _ args: [String],
+        in dir: URL,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> Bool {
+        TestGit.run(args, in: dir, file: file, line: line)?.succeeded ?? false
     }
 }

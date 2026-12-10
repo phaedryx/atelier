@@ -45,10 +45,9 @@ enum AppConstants {
 
     static var displayVersion: String {
         #if DEBUG
-            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
-            if let build, build != "1", build != version {
-                return "\(version) (\(build))"
-            }
+            // Not CFBundleVersion. It once carried the branch name, via
+            // dev.sh's CURRENT_PROJECT_VERSION override; #129 made it a literal
+            // in project.yml, after which a debug build appended "(0.0.0)".
             return "\(version) (Debug)"
         #else
             return version

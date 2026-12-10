@@ -11,7 +11,6 @@ APP_NAME="Atelier"
 BUILD_DIR="build/debug/derived"
 APP_PATH="$BUILD_DIR/Build/Products/Debug/$APP_NAME.app"
 SPM_CACHE="$HOME/Library/Caches/atelier/spm"
-BRANCH=$(git branch --show-current 2>/dev/null || echo "unknown")
 GHOSTTY_RESOURCES="ghostty/zig-out/share"
 
 ensure_ghostty_resources() {
@@ -71,8 +70,7 @@ case "${1:-build}" in
     xcodegen generate
     xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
       -derivedDataPath "$BUILD_DIR" -clonedSourcePackagesDirPath "$SPM_CACHE" \
-      -skipPackagePluginValidation \
-      CURRENT_PROJECT_VERSION="$BRANCH" build
+      -skipPackagePluginValidation build
     ;;
   run)
     shift 2>/dev/null || true
@@ -85,31 +83,17 @@ case "${1:-build}" in
       open "$APP_PATH"
     fi
     ;;
-  full)
-    shift 2>/dev/null || true
-    echo "==> Building and running Atelier..."
-    xcodegen generate
-    xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
-      -derivedDataPath "$BUILD_DIR" -clonedSourcePackagesDirPath "$SPM_CACHE" \
-      CURRENT_PROJECT_VERSION="$BRANCH" build
-    pkill -xf ".*/Contents/MacOS/$APP_NAME" 2>/dev/null || true
-    sleep 0.5
-    if [ -n "${1:-}" ]; then
-      DIR=$(cd "$1" && pwd)
-      open "$APP_PATH" --args "$DIR"
-    else
-      open "$APP_PATH"
-    fi
-    ;;
-  br)
+  # `full` used to be its own copy of this, and drifted: it skipped the
+  # Ghostty and Monaco checks and -skipPackagePluginValidation while its help
+  # line still said "same as br". One body now.
+  br|full)
     shift 2>/dev/null || true
     ensure_ghostty_resources
     ensure_monaco_editor
     xcodegen generate
     xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
       -derivedDataPath "$BUILD_DIR" -clonedSourcePackagesDirPath "$SPM_CACHE" \
-      -skipPackagePluginValidation \
-      CURRENT_PROJECT_VERSION="$BRANCH" build
+      -skipPackagePluginValidation build
     pkill -xf ".*/Contents/MacOS/$APP_NAME" 2>/dev/null || true
     sleep 0.5
     if [ -n "${1:-}" ]; then
@@ -185,9 +169,13 @@ case "${1:-build}" in
       open "$RELEASE_DIR/Build/Products/Release/Atelier.app"
     fi
     ;;
+  # The SPM cache is not this worktree's: every worktree resolves packages
+  # into the one directory, so deleting it from here pulls it out from under
+  # any sibling that is building at the time, and makes every worktree refetch.
+  # Remove it by hand if you mean to: rm -rf ~/Library/Caches/atelier/spm
   clean)
     xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug clean 2>/dev/null || true
-    rm -rf build/debug build/release-local "$SPM_CACHE"
+    rm -rf build/debug build/release-local
     ;;
   *)
     echo "Usage: ./scripts/dev.sh [command] [directory]"
@@ -199,6 +187,6 @@ case "${1:-build}" in
     echo "  test     Run tests"
     echo "  release  Build Release matching CI (hardened runtime)"
     echo "  release --run  Build and run Release"
-    echo "  clean    Clean build artifacts"
+    echo "  clean    Clean this worktree's build artifacts (not the shared SPM cache)"
     ;;
 esac

@@ -46,11 +46,19 @@ final class IPCServerTests: XCTestCase {
     private var server: IPC.Server!
     private var service: IPC.Service!
 
+    private var endpointDirectory: URL!
+
+    /// Each test's server publishes to its own file. `IPC.Endpoint.fileURL` is
+    /// shared by every test host on the machine, and a stopping server deletes
+    /// it — so a test here used to pull the endpoint out from under a sibling
+    /// worktree's suite, and theirs out from under this one.
     override func setUp() {
         super.setUp()
-        try? FileManager.default.removeItem(at: IPC.Endpoint.fileURL)
+        endpointDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ipc-server-tests-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: endpointDirectory, withIntermediateDirectories: true)
         service = IPC.Service()
-        server = IPC.Server(service: service)
+        server = IPC.Server(service: service, endpointURL: endpointDirectory.appendingPathComponent("ipc.json"))
         server.start()
     }
 
@@ -58,6 +66,7 @@ final class IPCServerTests: XCTestCase {
         server.stop()
         server = nil
         service = nil
+        try? FileManager.default.removeItem(at: endpointDirectory)
         super.tearDown()
     }
 
@@ -70,12 +79,12 @@ final class IPCServerTests: XCTestCase {
         // previous test's server can still be tearing down and removing it.
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let endpoint = IPC.Endpoint.read(), endpoint.port == server.boundPort {
+            if let endpoint = IPC.Endpoint.read(from: server.endpointURL), endpoint.port == server.boundPort {
                 return endpoint
             }
             usleep(20_000)
         }
-        throw XCTSkip("IPC listener did not come up within \(timeout)s")
+        throw TestFailure("IPC listener did not come up within \(timeout)s")
     }
 
     private func connect(to endpoint: IPC.Endpoint) throws -> Int32 {
@@ -110,7 +119,7 @@ final class IPCServerTests: XCTestCase {
                 return try JSONDecoder().decode(IPC.Response.self, from: line)
             }
         }
-        throw XCTSkip("no IPC response within 5s")
+        throw TestFailure("no IPC response within 5s")
     }
 
     private func identity(project: String?, surfaceID: UUID = UUID()) -> IPC.ClientIdentity {
@@ -130,8 +139,24 @@ final class IPCServerTests: XCTestCase {
         XCTAssertGreaterThan(endpoint.port, 0)
         XCTAssertEqual(endpoint.token.count, 64)
 
-        let attributes = try FileManager.default.attributesOfItem(atPath: IPC.Endpoint.fileURL.path)
+        let attributes = try FileManager.default.attributesOfItem(atPath: server.endpointURL.path)
         XCTAssertEqual(attributes[.posixPermissions] as? NSNumber, 0o600)
+    }
+
+    /// Read-only on the shared file: writing a sentinel there would itself break
+    /// a concurrent suite. A token is 256 random bits, so a match means this
+    /// server wrote it.
+    func test_endpointFile_goesOnlyWhereTheServerWasTold() throws {
+        let endpoint = try waitForEndpoint()
+        XCTAssertNotEqual(server.endpointURL, IPC.Endpoint.fileURL)
+        XCTAssertNotEqual(IPC.Endpoint.read()?.token, endpoint.token, "the server also published to the shared ipc.json")
+
+        server.stop()
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, IPC.Endpoint.read(from: server.endpointURL) != nil {
+            usleep(20_000)
+        }
+        XCTAssertNil(IPC.Endpoint.read(from: server.endpointURL), "stopping must remove the file the server published")
     }
 
     func test_listPeers_roundTripsOverTheSocket() async throws {
@@ -230,10 +255,10 @@ final class IPCServerTests: XCTestCase {
         }
 
         // Nothing but the MCP handshake — no tool is ever called on this one.
-        let quiet = try MCPProcess(helper: helper, environment: environment(workstream: "quiet-agent"))
+        let quiet = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "quiet-agent"))
         XCTAssertNotNil(quiet.send(method: "initialize", params: ["protocolVersion": "2025-06-18"]))
 
-        let observer = try MCPProcess(helper: helper, environment: environment(workstream: "observer"))
+        let observer = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "observer"))
         let listed = try XCTUnwrap(observer.callTool("list_peers"))
         XCTAssertTrue(listed.contains("quiet-agent"), "an agent that never called a tool should still be reachable, got: \(listed)")
     }
@@ -256,9 +281,9 @@ final class IPCServerTests: XCTestCase {
         let ws = Workstream(name: "sibling", group: .cyan)
         let list = ProjectList()
         list.items = [Project(name: "app", directory: "/repos/atelier", workstreams: [ws])]
-        let sibling = try MCPProcess(helper: helper, environment: environment(workstream: "sibling", id: ws.id))
+        let sibling = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "sibling", id: ws.id))
         XCTAssertNotNil(sibling.callTool("register_peer", ["name": "sibling"]))
-        let observer = try MCPProcess(helper: helper, environment: environment(workstream: "observer"))
+        let observer = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "observer"))
 
         XCTAssertTrue(try XCTUnwrap(observer.callTool("list_peers")).contains("group=cyan"))
         list.items[0].setGroup(.red, forWorkstream: ws.id)
@@ -502,8 +527,8 @@ final class IPCServerTests: XCTestCase {
             return environment
         }
 
-        let planner = try MCPProcess(helper: helper, environment: environment(workstream: "wry-amber-lexer"))
-        let builder = try MCPProcess(helper: helper, environment: environment(workstream: "bold-crimson-parser"))
+        let planner = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "wry-amber-lexer"))
+        let builder = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "bold-crimson-parser"))
 
         XCTAssertNotNil(planner.callTool("register_peer", ["name": "planner", "role": "writes plans"]))
         XCTAssertNotNil(builder.callTool("register_peer", ["name": "builder", "role": "writes code"]))
@@ -553,7 +578,7 @@ final class IPCServerTests: XCTestCase {
         environment["ATELIER_WORKSTREAM"] = "wry-amber-lexer"
         environment["ATELIER_WORKSTREAM_ID"] = UUID().uuidString
         environment["ATELIER_SURFACE_ID"] = UUID().uuidString
-        let agent = try MCPProcess(helper: helper, environment: environment)
+        let agent = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment)
 
         let added = try XCTUnwrap(agent.callTool("add_task", json: [
             "path": "audit/ipc",
@@ -607,18 +632,18 @@ final class IPCServerTests: XCTestCase {
             return environment
         }
 
-        let survivor = try MCPProcess(helper: helper, environment: environment(workstream: "wry-amber-lexer"))
+        let survivor = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "wry-amber-lexer"))
         XCTAssertNotNil(survivor.callTool("register_peer", ["name": "survivor", "role": "keeps going"]))
 
         server.stop()
-        let restarted = IPC.Server(service: IPC.Service())
+        let restarted = IPC.Server(service: IPC.Service(), endpointURL: server.endpointURL)
         defer { restarted.stop() }
         restarted.start()
 
         let deadline = Date().addingTimeInterval(5)
         var second: IPC.Endpoint?
         while Date() < deadline, second == nil {
-            let current = IPC.Endpoint.read()
+            let current = IPC.Endpoint.read(from: restarted.endpointURL)
             second = current?.port == restarted.boundPort ? current : nil
             if second == nil {
                 usleep(20_000)
@@ -633,7 +658,7 @@ final class IPCServerTests: XCTestCase {
 
         // A fresh helper proves the re-registration actually landed in the new
         // store, rather than the call merely not failing.
-        let observer = try MCPProcess(helper: helper, environment: environment(workstream: "bold-crimson-parser"))
+        let observer = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "bold-crimson-parser"))
         XCTAssertNotNil(observer.callTool("register_peer", ["name": "observer"]))
         let listed = try XCTUnwrap(observer.callTool("list_peers"))
         XCTAssertTrue(listed.contains("survivor"), "expected the re-registered peer, got: \(listed)")
@@ -651,7 +676,7 @@ final class IPCServerTests: XCTestCase {
         let stub = try takeOverTheEndpoint(hangingUpOn: .createWorkstream)
         defer { stub.stop() }
 
-        let agent = try MCPProcess(helper: helper, environment: stubEnvironment())
+        let agent = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: stubEnvironment())
         let answer = try XCTUnwrap(agent.callTool("create_workstream", ["name": "fix-stale-base-branch"]))
 
         XCTAssertEqual(stub.count(of: .createWorkstream), 1, "the call must not be sent a second time")
@@ -672,7 +697,7 @@ final class IPCServerTests: XCTestCase {
         let stub = try takeOverTheEndpoint(hangingUpOn: .listPeers)
         defer { stub.stop() }
 
-        let agent = try MCPProcess(helper: helper, environment: stubEnvironment())
+        let agent = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: stubEnvironment())
         let answer = agent.callTool("list_peers")
 
         XCTAssertEqual(stub.count(of: .listPeers), 2, "a read is safe to re-send, and the recovery depends on it")
@@ -703,7 +728,7 @@ final class IPCServerTests: XCTestCase {
         let stub = try takeOverTheEndpoint(trickling: .listPeers, fragmentGap: 6, fragmentCount: 4)
         defer { stub.stop() }
 
-        let agent = try MCPProcess(helper: helper, environment: stubEnvironment())
+        let agent = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: stubEnvironment())
         let start = Date()
         let answer = agent.callTool("list_peers", timeout: 30)
         let elapsed = Date().timeIntervalSince(start)
@@ -737,7 +762,7 @@ final class IPCServerTests: XCTestCase {
         let stub = try takeOverTheEndpoint(trickling: .registerPeer, fragmentGap: 6, fragmentCount: 4)
         defer { stub.stop() }
 
-        let agent = try MCPProcess(helper: helper, environment: stubEnvironment())
+        let agent = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: stubEnvironment())
         let start = Date()
         let initialized = agent.send(method: "initialize", params: ["protocolVersion": "2025-06-18"], timeout: 30)
         let initializeTook = Date().timeIntervalSince(start)
@@ -763,8 +788,8 @@ final class IPCServerTests: XCTestCase {
 
     /// Stops the real server and publishes a stub in its place, so a helper
     /// launched afterwards connects to something whose behaviour this test
-    /// chooses. `ipc.json` is one shared path, so the handover has to wait for
-    /// the real server to finish removing it.
+    /// chooses. Both publish to the test's one endpoint file, so the handover
+    /// has to wait for the real server to finish removing it.
     private func takeOverTheEndpoint(hangingUpOn tool: IPC.Tool) throws -> HangUpListener {
         // Waited for first, not just stopped: `NWListener` publishes `ipc.json`
         // from its own `.ready` callback, so a listener stopped before it came up
@@ -773,16 +798,16 @@ final class IPCServerTests: XCTestCase {
         _ = try waitForEndpoint()
         server.stop()
         let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline, IPC.Endpoint.read() != nil {
+        while Date() < deadline, IPC.Endpoint.read(from: server.endpointURL) != nil {
             usleep(20_000)
         }
-        guard IPC.Endpoint.read() == nil else {
-            throw XCTSkip("the real listener did not release ipc.json")
+        guard IPC.Endpoint.read(from: server.endpointURL) == nil else {
+            throw TestFailure("the real listener did not release ipc.json")
         }
         let stub = try HangUpListener(hangingUpOn: tool)
         try FilePersistence.writeAtomically(
             JSONEncoder().encode(IPC.Endpoint(port: stub.port, token: stub.token)),
-            to: IPC.Endpoint.fileURL
+            to: server.endpointURL
         )
         return stub
     }
@@ -797,26 +822,25 @@ final class IPCServerTests: XCTestCase {
         _ = try waitForEndpoint()
         server.stop()
         let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline, IPC.Endpoint.read() != nil {
+        while Date() < deadline, IPC.Endpoint.read(from: server.endpointURL) != nil {
             usleep(20_000)
         }
-        guard IPC.Endpoint.read() == nil else {
-            throw XCTSkip("the real listener did not release ipc.json")
+        guard IPC.Endpoint.read(from: server.endpointURL) == nil else {
+            throw TestFailure("the real listener did not release ipc.json")
         }
         let stub = try TrickleListener(trickling: tool, fragmentGap: fragmentGap, fragmentCount: fragmentCount)
         try FilePersistence.writeAtomically(
             JSONEncoder().encode(IPC.Endpoint(port: stub.port, token: stub.token)),
-            to: IPC.Endpoint.fileURL
+            to: server.endpointURL
         )
         return stub
     }
 
     /// Drives the built `atelier-mcp` over stdio exactly as Claude Code would.
     ///
-    /// The helper resolves `ipc.json` through `AppConstants.cacheDirectory`,
-    /// which redirects to `atelier-tests` under XCTest — the subprocess inherits
-    /// `XCTestConfigurationFilePath`, so it lands in the same directory this
-    /// test's server wrote to.
+    /// The helper reads this test's private `ipc.json` through
+    /// `IPC.Endpoint.testOverrideVariable`, which it honours because it inherits
+    /// `XCTestConfigurationFilePath` from the test host.
     func test_helperBinary_answersToolsCallOverStdio() async throws {
         let helper = try XCTUnwrap(MCPHelperLauncher.executableURL(), "atelier-mcp was not found in the host app bundle")
 
@@ -854,6 +878,7 @@ final class IPCServerTests: XCTestCase {
         environment["ATELIER_WORKSTREAM"] = "sly-cobalt-parser"
         environment["ATELIER_WORKSTREAM_ID"] = callerWorkstreamID.uuidString
         environment["ATELIER_SURFACE_ID"] = UUID().uuidString
+        environment[IPC.Endpoint.testOverrideVariable] = server.endpointURL.path
         process.environment = environment
 
         let input = Pipe()
@@ -1005,8 +1030,12 @@ private final class MCPProcess {
     private var buffer = Data()
     private var nextID = 0
 
-    init(helper: URL, environment: [String: String]) throws {
+    /// `endpoint` is the test server's private `ipc.json`; the helper reads it
+    /// in place of the shared one (`IPC.Endpoint.testOverrideVariable`).
+    init(helper: URL, endpoint: URL, environment: [String: String]) throws {
         process.executableURL = helper
+        var environment = environment
+        environment[IPC.Endpoint.testOverrideVariable] = endpoint.path
         process.environment = environment
         process.standardInput = input
         process.standardOutput = output
@@ -1085,7 +1114,7 @@ private final class HangUpListener {
         // Bound through a local rather than the stored property: a closure in an
         // initializer may not read `self` before every member has a value.
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw XCTSkip("could not open a stub listener socket") }
+        guard fd >= 0 else { throw TestFailure("could not open a stub listener socket") }
         listenFD = fd
 
         var reuse: Int32 = 1
@@ -1102,7 +1131,7 @@ private final class HangUpListener {
         }
         guard bound == 0, listen(fd, 8) == 0 else {
             close(fd)
-            throw XCTSkip("could not bind a stub listener")
+            throw TestFailure("could not bind a stub listener")
         }
 
         var assigned = sockaddr_in()
@@ -1114,7 +1143,7 @@ private final class HangUpListener {
         }
         guard named == 0 else {
             close(fd)
-            throw XCTSkip("could not read the stub listener's port")
+            throw TestFailure("could not read the stub listener's port")
         }
         port = assigned.sin_port.bigEndian
 
@@ -1133,7 +1162,6 @@ private final class HangUpListener {
         running = false
         lock.unlock()
         close(listenFD)
-        try? FileManager.default.removeItem(at: IPC.Endpoint.fileURL)
     }
 
     func count(of tool: IPC.Tool) -> Int {
@@ -1242,7 +1270,7 @@ private final class TrickleListener {
         // Bound through a local rather than the stored property: a closure in an
         // initializer may not read `self` before every member has a value.
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw XCTSkip("could not open a stub listener socket") }
+        guard fd >= 0 else { throw TestFailure("could not open a stub listener socket") }
         listenFD = fd
 
         var reuse: Int32 = 1
@@ -1259,7 +1287,7 @@ private final class TrickleListener {
         }
         guard bound == 0, listen(fd, 8) == 0 else {
             close(fd)
-            throw XCTSkip("could not bind a stub listener")
+            throw TestFailure("could not bind a stub listener")
         }
 
         var assigned = sockaddr_in()
@@ -1271,7 +1299,7 @@ private final class TrickleListener {
         }
         guard named == 0 else {
             close(fd)
-            throw XCTSkip("could not read the stub listener's port")
+            throw TestFailure("could not read the stub listener's port")
         }
         port = assigned.sin_port.bigEndian
 
@@ -1290,7 +1318,6 @@ private final class TrickleListener {
         running = false
         lock.unlock()
         close(listenFD)
-        try? FileManager.default.removeItem(at: IPC.Endpoint.fileURL)
     }
 
     private var isRunning: Bool {

@@ -25,10 +25,12 @@ point at the upstream repository.
   foreground style; the three blue leaves that would vanish on an accent fill
   (the status word, the roster word, the context bar's healthy band) take the
   row's foreground there.
-* **groups:** a workstream can carry one of seven named colors as its group, and
-  agents can see it. The sidebar stays flat: a 7pt dot before the headline and a
-  `Group` submenu in the row's context menu, with no sort or clustering, because
-  the dot is enough to tell related rows apart and clustering was rejected as more movement than the problem needs.
+* **groups:** a workstream can carry one of six named colors as its group, and
+  agents can see it. The sidebar stays flat: the group colours the row's
+  tree-guide spine (see the sidebar entry above, which replaced the original 7pt
+  dot), and a `Group` submenu sits in the row's context menu, with no sort or
+  clustering, because the colour is enough to tell related rows apart and
+  clustering was rejected as more movement than the problem needs.
   The word is "group" and the value a color since what an agent cares about is
   relatedness, not hue. It is not the group record #235 added and #239 reverted;
   there is no group object, name or coordinator, and two workstreams are related

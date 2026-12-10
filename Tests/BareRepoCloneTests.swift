@@ -186,7 +186,7 @@ final class BareRepoCloneTests: XCTestCase {
         let worktree = container.appendingPathComponent("release/1.0")
         XCTAssertEqual(git(["rev-parse", "--abbrev-ref", "HEAD"], in: worktree), "release/1.0")
         XCTAssertNil(
-            git(["rev-parse", "--verify", "refs/heads/1.0"], in: container),
+            git(["rev-parse", "--verify", "refs/heads/1.0"], in: container, mayFail: true),
             "must not invent a branch named after the path's last component"
         )
     }
@@ -232,7 +232,7 @@ final class BareRepoCloneTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: container.appendingPathComponent(".bare").path))
         // No commits means no branch to park HEAD on and nothing to check out.
-        XCTAssertNil(git(["rev-parse", "--verify", "refs/heads/root"], in: container))
+        XCTAssertNil(git(["rev-parse", "--verify", "refs/heads/root"], in: container, mayFail: true))
     }
 
     func testCloneRefusesAnExistingDestinationAndLeavesItUntouched() throws {
@@ -287,25 +287,13 @@ final class BareRepoCloneTests: XCTestCase {
     private func git(
         _ args: [String],
         in directory: URL,
+        mayFail: Bool = false,
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> String? {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git"] + args
-        process.currentDirectoryURL = directory
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            XCTFail("could not launch git \(args.joined(separator: " ")): \(error)", file: file, line: line)
-            return nil
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let result = TestGit.run(args, in: directory, mayFail: mayFail, file: file, line: line),
+              result.succeeded
+        else { return nil }
+        return result.stdout
     }
 }

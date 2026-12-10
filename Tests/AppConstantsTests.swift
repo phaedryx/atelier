@@ -9,4 +9,11 @@ final class AppConstantsTests: XCTestCase {
         XCTAssertTrue(isRunningXCTest(environment: ["XCTestConfigurationFilePath": "/tmp/tests.xctestconfiguration"]))
         XCTAssertFalse(isRunningXCTest(environment: [:]))
     }
+
+    /// A debug build says it is one. CFBundleVersion is the literal "0.0.0" in
+    /// project.yml (set-version.sh rewrites it only for release builds), so
+    /// appending it produced "0.0.0-dev (0.0.0)", which identifies nothing.
+    func testDebugDisplayVersionSaysDebug() {
+        XCTAssertEqual(AppConstants.displayVersion, "\(AppConstants.version) (Debug)")
+    }
 }
