@@ -316,6 +316,24 @@ final class ProcessComposeConfigTests: XCTestCase {
         XCTAssertEqual(config.processesThatCannotHaltOnFailure(in: "prepare"), ["cache", "migrate"])
     }
 
+    /// process-compose never starts a `disabled: true` process, so it cannot
+    /// fail and cannot let execute start over a failure. Naming it in the
+    /// warning teaches the user to ignore the warning.
+    func testADisabledPrepareProcessIsNotReported() throws {
+        try writeProcesses("""
+          migrate:
+            namespace: prepare
+            command: bin/rails db:prepare
+          seed:
+            namespace: prepare
+            command: bin/seed
+            disabled: true
+        """, in: project)
+        let config = try XCTUnwrap(locate())
+
+        XCTAssertEqual(config.processesThatCannotHaltOnFailure(in: "prepare"), ["migrate"])
+    }
+
     func testProcessesThatCannotHaltOnFailureIsNilWhenTheConfigCannotBeParsed() throws {
         try write("execution.process-compose.yaml", in: project, contents: "processes: [\n")
         let config = try XCTUnwrap(locate())

@@ -178,6 +178,9 @@ extension ProcessCompose {
 
                 let namespace: String?
                 let availability: Availability?
+                /// process-compose never starts a disabled process, so it can
+                /// neither fail nor let execute start over a failure.
+                let disabled: Bool?
             }
 
             let processes: [String: Process]?
@@ -213,6 +216,7 @@ extension ProcessCompose {
             }
             return byName
                 .filter { $0.value.namespace == namespace }
+                .filter { $0.value.disabled != true }
                 .filter { !Self.haltingRestartPolicies.contains($0.value.availability?.restart ?? "") }
                 .keys
                 .sorted()
