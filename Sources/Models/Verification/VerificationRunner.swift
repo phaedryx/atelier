@@ -335,18 +335,26 @@ extension Verification {
             }
         }
 
-        @discardableResult
-        func start(
-            workstreamID: UUID,
-            projectName _: String,
-            workstreamName _: String,
-            worktreePath: String,
-            projectDirectory: String,
-            defaultBranch _: String,
-            slot _: Int?,
-            inputs: StartInputs,
-            checks requested: [String]?
-        ) throws -> Run {
+        /// `start`'s refusals, asked before a caller pays for `startInputs`.
+        ///
+        /// Callers await `startInputs` — four git spawns and a port probe —
+        /// ahead of the synchronous `start`, so an unknown name, a check
+        /// already running or a missing config used to come back only after
+        /// that whole fingerprint. This throws exactly what `start` would. It
+        /// does not replace `start`'s own check: the state can change across
+        /// the await, and `start` still decides.
+        func preflight(workstreamID: UUID, projectDirectory: String, checks requested: [String]?) throws {
+            _ = try admit(workstreamID: workstreamID, projectDirectory: projectDirectory, requested: requested)
+        }
+
+        private struct Admission {
+            let config: Verification.Config
+            let refused: [String]
+            let startable: [String]
+            let surfaces: any SurfaceHosting
+        }
+
+        private func admit(workstreamID: UUID, projectDirectory: String, requested: [String]?) throws -> Admission {
             let config = try loadConfig(projectDirectory: projectDirectory)
 
             let names: [String]
@@ -377,6 +385,26 @@ extension Verification {
             guard let surfaces else {
                 throw Failure.noSurface(startable.joined(separator: ", "))
             }
+            return Admission(config: config, refused: refused, startable: startable, surfaces: surfaces)
+        }
+
+        @discardableResult
+        func start(
+            workstreamID: UUID,
+            projectName _: String,
+            workstreamName _: String,
+            worktreePath: String,
+            projectDirectory: String,
+            defaultBranch _: String,
+            slot _: Int?,
+            inputs: StartInputs,
+            checks requested: [String]?
+        ) throws -> Run {
+            let admission = try admit(workstreamID: workstreamID, projectDirectory: projectDirectory, requested: requested)
+            let config = admission.config
+            let refused = admission.refused
+            let startable = admission.startable
+            let surfaces = admission.surfaces
 
             // Computed once for the whole press, by `startInputs` off the main
             // actor: every check in one press sees the same worktree.

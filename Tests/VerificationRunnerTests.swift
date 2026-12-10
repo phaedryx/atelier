@@ -216,6 +216,46 @@ final class VerificationRunnerTests: XCTestCase {
         XCTAssertEqual(host.started.first?.environment["ATELIER_SLOT"], "3", "start used the environment it was handed")
     }
 
+    /// Callers await `startInputs` — four git spawns and a port probe —
+    /// before the synchronous `start`. A request `start` would refuse anyway
+    /// (an unknown name, a check already running, no config) waited out that
+    /// whole fingerprint first; an agent's typo came back seconds late.
+    /// `preflight` asks `start`'s questions up front, with no git at all.
+    func test_preflight_refusesAnUnknownCheckWithoutTakingAFingerprint() throws {
+        try writeConfig()
+        let fingerprints = OSAllocatedUnfairLock(initialState: 0)
+        let runner = Verification.Runner(
+            fingerprint: { _, _ in
+                fingerprints.withLock { $0 += 1 }
+                return "head|1|digest"
+            },
+            pollInterval: .milliseconds(10)
+        )
+        runner.attach(surfaces: StubSurfaceHost())
+
+        XCTAssertThrowsError(try runner.preflight(
+            workstreamID: workstreamID, projectDirectory: projectDirectory.path, checks: ["rspce"]
+        )) { error in
+            guard case Verification.Runner.Failure.unknownChecks(["rspce"], _) = error else {
+                return XCTFail("expected unknownChecks, got \(error)")
+            }
+        }
+        XCTAssertEqual(fingerprints.withLock { $0 }, 0)
+    }
+
+    func test_preflight_refusesACheckThatIsAlreadyRunning() throws {
+        try writeConfig()
+        let runner = makeRunner(StubSurfaceHost())
+        try start(runner, checks: ["rspec"])
+
+        XCTAssertThrowsError(try runner.preflight(
+            workstreamID: workstreamID, projectDirectory: projectDirectory.path, checks: ["rspec"]
+        ))
+        XCTAssertNoThrow(try runner.preflight(
+            workstreamID: workstreamID, projectDirectory: projectDirectory.path, checks: ["rubocop"]
+        ))
+    }
+
     // MARK: - Refusals
 
     /// The runner performs the same load the tab's empty state is drawn from, so

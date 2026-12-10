@@ -1046,6 +1046,12 @@ struct TerminalContainerView: View {
     /// way. `Runner.start` is still the only thing that decides whether it runs.
     private func startVerificationCheck(named name: String) {
         model.activateSingleton(.verification)
+        do {
+            try verificationRunner.preflight(workstreamID: workstreamID, projectDirectory: projectDirectory, checks: [name])
+        } catch {
+            logger.warning("Verification check \(name, privacy: .public) refused: \(error.localizedDescription, privacy: .public)")
+            return
+        }
         Task { @MainActor in
             // The git fingerprint and the environment, off the main actor.
             // See `Runner.startInputs`.

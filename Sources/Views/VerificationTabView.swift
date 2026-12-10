@@ -345,6 +345,14 @@ struct VerificationTabView: View {
     /// hop is why `startError` is cleared before it rather than after.
     private func run(_ name: String) {
         startError = nil
+        // `start`'s refusals first, so a press that will be refused says so at
+        // once rather than after the fingerprint. See `Runner.preflight`.
+        do {
+            try runner.preflight(workstreamID: workstreamID, projectDirectory: projectDirectory, checks: [name])
+        } catch {
+            startError = error.localizedDescription
+            return
+        }
         Task { @MainActor in
             let defaultBranch = await appEnv.defaultBranch(for: projectDirectory)
             // The git fingerprint and the environment, off the main actor. See
