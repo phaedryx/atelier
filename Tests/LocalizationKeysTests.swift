@@ -69,6 +69,16 @@ final class LocalizationKeysTests: XCTestCase {
             }
         }
         XCTAssertTrue(duplicates.isEmpty, "Duplicate keys:\n" + duplicates.joined(separator: "\n"))
+        // Two spellings of one key — `"\U2318P"` and `"⌘P"` — are different
+        // lines but one key once parsed, so the comparison above misses them.
+        // The parse is the oracle: as many key lines as parsed keys, or
+        // something collapsed. A quoted `"key" =` line inside a `/* */` block
+        // would also trip this; write such a comment some other way.
+        let parsed = try Self.loadTable()
+        XCTAssertEqual(
+            seen.count, parsed.count,
+            "\(seen.count) key lines parse to \(parsed.count) keys: two spellings name the same key"
+        )
     }
 
     // MARK: - Helpers
