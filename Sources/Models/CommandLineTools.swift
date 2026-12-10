@@ -59,8 +59,9 @@ enum CommandLineTools {
     }
 
     /// Ceiling on the login-shell PATH lookup. A success is kept for the
-    /// process, so this is normally paid once; a failure is retried after a
-    /// backoff (`ShellPathCache`) — but it must be paid, not waited on forever.
+    /// process, so this is normally paid once; a failure is retried in the
+    /// background after a backoff (`ShellPathCache`) — but it must be paid,
+    /// not waited on forever.
     static let loginShellPathTimeout: TimeInterval = 10
 
     private static let shellPathCache = ShellPathCache()
@@ -78,38 +79,57 @@ enum CommandLineTools {
         private let lock = NSLock()
         private let now: () -> Date
         private let probe: (_ shell: String, _ timeout: TimeInterval) -> Data?
+        private let retry: (@escaping () -> Void) -> Void
 
         // Guarded by `lock`.
         private var path: String?
         private var failures = 0
         private var retryAfter: Date?
+        private var retrying = false
 
         init(
             now: @escaping () -> Date = Date.init,
             probe: @escaping (_ shell: String, _ timeout: TimeInterval) -> Data? = { shell, timeout in
                 ProcessRunner.run(executable: shell, arguments: ["-lic", "printenv PATH"], timeout: timeout)
-            }
+            },
+            retry: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) }
         ) {
             self.now = now
             self.probe = probe
+            self.retry = retry
         }
 
         func resolve(shell: String, timeout: TimeInterval = CommandLineTools.loginShellPathTimeout) -> String? {
             lock.lock()
-            defer { lock.unlock() }
-
             if let path {
+                lock.unlock()
                 return path
             }
-            if let retryAfter, now() < retryAfter {
+            if let retryAfter {
+                // A retry never runs on the caller. Callers include the main
+                // actor — quit's tmux lookup, opening a file in nvim — and a
+                // shell that failed once is likely to take the full bound again,
+                // so probing here froze the UI once per backoff window. The
+                // caller gets nil (`path(for:)` falls back to the process PATH
+                // and the known locations), and one retry runs in the background.
+                if now() >= retryAfter, !retrying {
+                    retrying = true
+                    retry { [self] in
+                        let result = run(shell: shell, timeout: timeout)
+                        lock.lock()
+                        record(result)
+                        retrying = false
+                        lock.unlock()
+                    }
+                }
+                lock.unlock()
                 return nil
             }
 
-            // Bounded: `-i` starts an *interactive* shell, and one without a
-            // usable terminal can block indefinitely. This runs while holding
-            // the lock, so a hang here stalls every caller — tool detection and
-            // the usage probe included. On timeout `path(for:)` falls back to
-            // the process PATH and the known locations.
+            // The first lookup of a session is synchronous, and holds the lock
+            // so concurrent first callers wait for one answer rather than each
+            // spawning a shell. Bounded: `-i` starts an *interactive* shell, and
+            // one without a usable terminal can block indefinitely.
             //
             // **A failure is not cached; a success is.** The first call of a
             // session meets the coldest shell it ever will — nvm or conda
@@ -118,9 +138,20 @@ enum CommandLineTools {
             // or `pnpm`. Retrying on every call would charge each caller the
             // full bound while the shell stays broken, so a failure waits out a
             // doubling backoff first.
-            let result = probe(shell, timeout)
+            let result = run(shell: shell, timeout: timeout)
+            record(result)
+            lock.unlock()
+            return result
+        }
+
+        private func run(shell: String, timeout: TimeInterval) -> String? {
+            probe(shell, timeout)
                 .flatMap { String(data: $0, encoding: .utf8) }
                 .flatMap(CommandLineTools.parseShellPathOutput)
+        }
+
+        /// Caller holds `lock`.
+        private func record(_ result: String?) {
             if let result {
                 path = result
                 retryAfter = nil
@@ -129,7 +160,6 @@ enum CommandLineTools {
                 failures += 1
                 retryAfter = now().addingTimeInterval(backoff)
             }
-            return result
         }
     }
 

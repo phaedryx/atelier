@@ -174,35 +174,84 @@ final class CommandLineToolsTests: XCTestCase {
     /// so every later lookup skipped the login PATH and setup steps could not
     /// find `bundle` or `pnpm`. A failure is retried after a backoff; a success
     /// is cached for good.
-    func testAFailedLoginShellLookupIsRetriedAfterABackoffAndASuccessIsKept() {
+    ///
+    /// **The retry runs in the background, never on the caller.** Callers
+    /// include the main actor (quit's tmux lookup, opening a file in nvim), so
+    /// a retry on the calling thread froze the UI for the full bound once per
+    /// backoff window while the shell stayed broken. The caller gets `nil` —
+    /// `path(for:)` falls back to the process PATH — and one retry at a time
+    /// runs on `retry`.
+    func testAFailedLoginShellLookupIsRetriedInTheBackgroundAfterABackoffAndASuccessIsKept() {
         var now = Date(timeIntervalSince1970: 1_000)
         var probes = 0
         var answer: Data?
+        var scheduled: [() -> Void] = []
         let cache = CommandLineTools.ShellPathCache(
             now: { now },
             probe: { _, _ in
                 probes += 1
                 return answer
-            }
+            },
+            retry: { scheduled.append($0) }
         )
 
+        // The first lookup of a session is synchronous, as it always was.
         XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
         XCTAssertEqual(probes, 1)
 
-        // Inside the backoff: no new probe, so a failing shell does not cost
-        // every caller another ten seconds.
+        // Inside the backoff: nothing probed, nothing scheduled.
         now += 1
         XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
         XCTAssertEqual(probes, 1)
+        XCTAssertTrue(scheduled.isEmpty)
 
-        // Past it: tried again, and this time the warm shell answers.
+        // Past it: the caller is answered at once and the retry is scheduled,
+        // once, however many callers arrive while it is pending.
         answer = Data("/opt/homebrew/bin:/usr/bin\n".utf8)
         now += CommandLineTools.ShellPathCache.initialBackoff + 1
-        XCTAssertEqual(cache.resolve(shell: "/bin/zsh"), "/opt/homebrew/bin:/usr/bin")
+        XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
+        XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
+        XCTAssertEqual(probes, 1, "the retry must not run on the caller")
+        XCTAssertEqual(scheduled.count, 1, "one retry in flight at a time")
+
+        scheduled.removeFirst()()
         XCTAssertEqual(probes, 2)
+        XCTAssertEqual(cache.resolve(shell: "/bin/zsh"), "/opt/homebrew/bin:/usr/bin")
 
         now += 3600
         XCTAssertEqual(cache.resolve(shell: "/bin/zsh"), "/opt/homebrew/bin:/usr/bin")
         XCTAssertEqual(probes, 2, "a success is cached for the session")
+        XCTAssertTrue(scheduled.isEmpty)
+    }
+
+    /// A background retry that fails again backs off for longer and schedules
+    /// nothing until that window passes.
+    func testAFailedBackgroundRetryBacksOffAgain() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        var probes = 0
+        var scheduled: [() -> Void] = []
+        let cache = CommandLineTools.ShellPathCache(
+            now: { now },
+            probe: { _, _ in
+                probes += 1
+                return nil
+            },
+            retry: { scheduled.append($0) }
+        )
+
+        XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
+        now += CommandLineTools.ShellPathCache.initialBackoff + 1
+        XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
+        scheduled.removeFirst()()
+        XCTAssertEqual(probes, 2)
+
+        // Doubled: 60s now, so 31s later is still inside it.
+        now += CommandLineTools.ShellPathCache.initialBackoff + 1
+        XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
+        XCTAssertTrue(scheduled.isEmpty)
+
+        now += CommandLineTools.ShellPathCache.initialBackoff
+        XCTAssertNil(cache.resolve(shell: "/bin/zsh"))
+        XCTAssertEqual(scheduled.count, 1)
     }
 }
