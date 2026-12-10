@@ -159,7 +159,8 @@ success) — measured against v1.124.0: a prepare process that `exit 3`s leaves 
 and with `exit_on_failure` it exits 3. Atelier does not rewrite the user's config to add the
 policy. The seeded template's prepare example carries it, and
 `Resolution.prepareWarning` (from `Config.processesThatCannotHaltOnFailure`) names every
-prepare process without it in the Execution tab, under Start. Running prepare headless through
+prepare process without it in the Execution tab, under Start, and `start_execution`'s answer
+carries the same sentence for an agent, which never sees that tab. Running prepare headless through
 `PhaseExecutor` instead — which reads real exit codes over `--keep-project` — would close this
 without the user's cooperation, but it moves prepare's output out of the run surface and is a
 design change, not a fix; it was proposed rather than made.

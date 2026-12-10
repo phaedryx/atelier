@@ -235,6 +235,22 @@ final class IPCExecutionToolsTests: XCTestCase {
         XCTAssertTrue(answer.contains("request_attention"), answer)
     }
 
+    /// The Execution tab warns under Start when a failing prepare process
+    /// would not stop execute. An agent starting the stack never sees that
+    /// tab, so the same sentence rides on its answer.
+    func test_startExecution_answerCarriesThePrepareWarning() {
+        let answer = IPC.Service.startAnswer(for: IPC.ExecutionStart(
+            started: [], isReclaimingSocket: false, prepareWarning: "If migrate fails, Start runs execute anyway."
+        ))
+        XCTAssertTrue(answer.contains("If migrate fails, Start runs execute anyway."), answer)
+        XCTAssertTrue(answer.contains("poll list_processes"), "the warning is added, not swapped in: \(answer)")
+    }
+
+    func test_startExecution_answerWithoutAWarningSaysNothingAboutPrepare() {
+        let answer = IPC.Service.startAnswer(for: IPC.ExecutionStart(started: [], isReclaimingSocket: false))
+        XCTAssertFalse(answer.contains("prepare"), answer)
+    }
+
     func test_startExecution_relaysTheSeamsRefusalVerbatim() async {
         await wire()
         await controller.refuse(with: IPC.ExecutionFailure.alreadyRunning)

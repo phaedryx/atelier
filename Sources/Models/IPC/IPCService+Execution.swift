@@ -99,7 +99,10 @@ extension IPC.Service {
         let reclaim = start.isReclaimingSocket
             ? " Atelier is reclaiming the previous run's control socket first, so it comes up a moment late."
             : ""
-        return "Starting \(scope).\(reclaim) This does not wait: poll list_processes to watch it come up, "
+        // The tab's warning, verbatim: a run whose prepare cannot halt it is
+        // worth knowing about before the agent reads "web is up" as "migrations ran".
+        let warning = start.prepareWarning.map { " Warning: \($0)" } ?? ""
+        return "Starting \(scope).\(reclaim)\(warning) This does not wait: poll list_processes to watch it come up, "
             + "and read_process_logs when something fails. Nothing will notify you. "
             + "The Execution tab is open but the user's view has not been switched to it — "
             + "use request_attention if you need their eyes."
