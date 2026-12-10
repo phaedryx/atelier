@@ -323,7 +323,10 @@ extension QuickAction {
                     // how a `$SHELL` naming an uninstalled fish crashed the app.
                     // 1 is what `fail` reports for the other failure that never
                     // spawns anything.
-                    output = "Failed to launch: \(shell)"
+                    output = String(
+                        format: NSLocalizedString("Failed to launch: %@", comment: "Quick action log: the shell could not be started. %@ is its path."),
+                        shell
+                    )
                     exitCode = 1
                     success = false
                 }
@@ -333,9 +336,13 @@ extension QuickAction {
                         self.log[idx].output = output
                         self.log[idx].exitCode = exitCode
                     }
-                    if self.runningCancellation === cancellation {
-                        self.runningCancellation = nil
-                    }
+                    // A run that is no longer current — cancelled, which clears
+                    // the handle, or superseded by the next press — keeps its log
+                    // entry and leaves `state` alone. Its completion still lands
+                    // after a cancel, and setting `state` here overwrote the next
+                    // action's `.running` with this one's `.failed`.
+                    guard self.runningCancellation === cancellation else { return }
+                    self.runningCancellation = nil
                     self.state = success ? .succeeded(action) : .failed(action)
                     if success {
                         self.onSuccess?(action)
