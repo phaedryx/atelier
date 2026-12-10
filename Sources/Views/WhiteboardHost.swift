@@ -501,8 +501,58 @@ extension Whiteboard {
             }
         }
 
-        /// How long quitting waits for one board to hand over its pending save.
+        /// How long quitting waits, in total, for every board to hand over its
+        /// pending save.
         static let flushTimeout: TimeInterval = 1
+
+        /// Flushes every board in `hosts`, for quit.
+        ///
+        /// **Bounded by `timeout` in total**, by racing the flushes
+        /// against a sleep rather than by cancelling them: a page call is not
+        /// cancellable, so cancelling would still wait for a wedged page, and
+        /// quitting must never hang on a board. A board that misses the
+        /// deadline loses its last 800ms, which is what every board lost before
+        /// this existed — and only that board, because they flush concurrently.
+        static func flush(_ hosts: [Host], within timeout: TimeInterval = flushTimeout) async {
+            guard !hosts.isEmpty else { return }
+            let race = FlushRace(pending: hosts.count)
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                race.continuation = continuation
+                // All at once, not in turn: in turn, a wedged board spent the
+                // whole deadline and every board queued after it lost its edits.
+                for host in hosts {
+                    Task { @MainActor in
+                        await host.flush()
+                        race.flushed()
+                    }
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                    race.finish()
+                }
+            }
+        }
+
+        /// Resumes once: when every board has flushed, or at the deadline.
+        private final class FlushRace {
+            var continuation: CheckedContinuation<Void, Never>?
+            private var pending: Int
+            init(pending: Int) {
+                self.pending = pending
+            }
+
+            func flushed() {
+                pending -= 1
+                if pending == 0 {
+                    finish()
+                }
+            }
+
+            func finish() {
+                continuation?.resume()
+                continuation = nil
+            }
+        }
 
         /// Saves now whatever the page's 800ms debounce is still holding.
         ///

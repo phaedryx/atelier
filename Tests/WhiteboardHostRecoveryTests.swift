@@ -194,16 +194,80 @@ final class WhiteboardHostRecoveryTests: XCTestCase {
     }
 
     /// The entry quitting calls: every board the cache holds, under one deadline.
+    ///
+    /// On a workstream of its own: two live pages over one `board.excalidraw`
+    /// (setUp's and the cache's) could each save over the other.
     func test_theCacheFlushesEveryBoardItHolds() async throws {
+        let cachedID = UUID()
+        defer { Whiteboard.Store.sweep(for: cachedID) }
         let cache = TerminalSurfaceCache()
         cache.terminalApp = { nil }
         XCTAssertFalse(cache.hasWhiteboardHosts)
-        let cached = cache.whiteboardHost(for: workstreamID)
-        defer { cache.removeWhiteboardHost(for: workstreamID) }
+        let cached = cache.whiteboardHost(for: cachedID)
+        defer { cache.removeWhiteboardHost(for: cachedID) }
         XCTAssertTrue(cache.hasWhiteboardHosts)
 
         _ = try await cached.liveState()
-        _ = try await cached.webView.callAsyncJavaScript(
+        try await makeLateEdit(on: cached)
+
+        XCTAssertFalse(
+            Whiteboard.Store.loadScene(for: cachedID)?.contains("\"late\"") == true,
+            "the edit reached disk before the flush, so this test proves nothing"
+        )
+        let started = Date()
+        await cache.flushWhiteboards()
+        XCTAssertLessThan(Date().timeIntervalSince(started), Whiteboard.Host.flushTimeout + 0.5)
+        XCTAssertTrue(
+            Whiteboard.Store.loadScene(for: cachedID)?.contains("\"late\"") == true,
+            "the cache's flush did not reach the board"
+        )
+    }
+
+    /// A board whose page never answers the flush must cost only itself. Run
+    /// one after another under the shared deadline, a wedged first board used
+    /// it all and every board after it lost its last 800ms.
+    func test_aWedgedBoardDoesNotCostTheBoardsFlushedAfterIt() async throws {
+        let wedgedID = UUID()
+        let wedged = Whiteboard.Host(workstreamID: wedgedID)
+        defer {
+            wedged.teardown()
+            Whiteboard.Store.sweep(for: wedgedID)
+        }
+        _ = try await wedged.liveState()
+        _ = try await host.liveState()
+        // The flush's own `return JSON.stringify(…)` now hands back a promise
+        // that never settles, so that page's flush never answers. Each promise
+        // is kept reachable: unpinned, the wedge let go at random (a serial
+        // flush failed this test one run in three), most likely WebKit failing
+        // the call once its pending promise was collected.
+        _ = try await wedged.webView.callAsyncJavaScript(
+            """
+            window.__wedged = []
+            JSON.stringify = () => { const p = new Promise(() => {}); window.__wedged.push(p); return p }
+            return null
+            """,
+            contentWorld: .page
+        )
+        try await makeLateEdit(on: host)
+        XCTAssertFalse(
+            Whiteboard.Store.loadScene(for: workstreamID)?.contains("\"late\"") == true,
+            "the edit reached disk before the flush, so this test proves nothing"
+        )
+
+        // Inside the page's 800ms debounce, so only the flush can have saved
+        // the edit — at the real 1s deadline the debounce would beat it there.
+        await Whiteboard.Host.flush([wedged, host], within: 0.3)
+
+        XCTAssertTrue(
+            Whiteboard.Store.loadScene(for: workstreamID)?.contains("\"late\"") == true,
+            "the board after the wedged one was never flushed"
+        )
+    }
+
+    /// An edit made the way a user's is — through Excalidraw's own
+    /// `updateScene` — so it reaches disk only by the debounced save.
+    private func makeLateEdit(on board: Whiteboard.Host) async throws {
+        _ = try await board.webView.callAsyncJavaScript(
             """
             const api = window.__whiteboardDebug.api()
             api.updateScene({ elements: [{ type: "rectangle", id: "late", x: 0, y: 0,
@@ -215,18 +279,6 @@ final class WhiteboardHostRecoveryTests: XCTestCase {
             return null
             """,
             contentWorld: .page
-        )
-
-        XCTAssertFalse(
-            Whiteboard.Store.loadScene(for: workstreamID)?.contains("\"late\"") == true,
-            "the edit reached disk before the flush, so this test proves nothing"
-        )
-        let started = Date()
-        await cache.flushWhiteboards()
-        XCTAssertLessThan(Date().timeIntervalSince(started), Whiteboard.Host.flushTimeout + 0.5)
-        XCTAssertTrue(
-            Whiteboard.Store.loadScene(for: workstreamID)?.contains("\"late\"") == true,
-            "the cache's flush did not reach the board"
         )
     }
 

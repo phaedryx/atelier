@@ -236,10 +236,12 @@ because every page of the bundle shares `atelier-resource://monaco/`, and `locat
 **Quitting flushes every board first.** The page saves a user's edits on an 800ms debounce, and
 nothing used to flush it on quit, so the last stroke before ⌘Q never reached disk.
 `applicationShouldTerminate` now answers `.terminateLater` whenever a board exists. It replies once
-`TerminalSurfaceCache.flushWhiteboards` has called each page's `__whiteboardFlush`, which posts the
-scene synchronously before its call returns. The wait is bounded by `Host.flushTimeout` (1s) **by
-racing a sleep, not by cancelling**: a page call cannot be cancelled, so a task group would wait out
-a wedged page however it was cancelled. The render is deliberately not awaited. With no board open,
+`Host.flush(_:)` has called each page's `__whiteboardFlush`, which posts the scene synchronously
+before its call returns. The wait is bounded by `Host.flushTimeout` (1s) in total **by racing a
+sleep, not by cancelling**: a page call cannot be cancelled, so cancelling would still wait out a
+wedged page. **The boards flush concurrently.** They used to flush in turn under that one deadline,
+so a wedged board spent all of it and every board after it lost its last edits too; now a board
+that misses the deadline costs only itself. The render is deliberately not awaited. With no board open,
 quit is `.terminateNow` exactly as before. The flush also saves a scene that differs from the last
 save even with no timer pending, which covers the occluded-window case where onChange never fired.
 

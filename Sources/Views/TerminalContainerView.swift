@@ -2828,41 +2828,9 @@ final class TerminalSurfaceCache: ObservableObject {
     }
 
     /// Hands every board's debounced edits to disk, for quit — see
-    /// `Whiteboard.Host.flush`.
-    ///
-    /// **Bounded by `Whiteboard.Host.flushTimeout` in total**, by racing the
-    /// flushes against a sleep rather than by cancelling them: a page call is
-    /// not cancellable, so a task group would wait for a wedged page however it
-    /// was cancelled, and quitting must never hang on a board. A board that
-    /// misses the deadline loses its last 800ms, which is what every board lost
-    /// before this existed.
+    /// `Whiteboard.Host.flush(_:)`.
     func flushWhiteboards() async {
-        let hosts = Array(whiteboardHosts.values)
-        guard !hosts.isEmpty else { return }
-        let gate = FirstOfTwo()
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            gate.continuation = continuation
-            Task { @MainActor in
-                for host in hosts {
-                    await host.flush()
-                }
-                gate.finish()
-            }
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: UInt64(Whiteboard.Host.flushTimeout * 1_000_000_000))
-                gate.finish()
-            }
-        }
-    }
-
-    /// Resumes once, for whichever of two racers finishes first.
-    @MainActor
-    private final class FirstOfTwo {
-        var continuation: CheckedContinuation<Void, Never>?
-        func finish() {
-            continuation?.resume()
-            continuation = nil
-        }
+        await Whiteboard.Host.flush(Array(whiteboardHosts.values))
     }
 
     func quickActionRunner(for workstreamID: UUID) -> QuickAction.Runner {
