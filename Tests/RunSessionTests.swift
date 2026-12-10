@@ -333,6 +333,26 @@ final class RunSessionTests: XCTestCase {
         )
     }
 
+    /// Sessions are keyed on the workstream id now, so a dev stack an older
+    /// build left in a name-keyed session (a crash or force-quit survivor) is
+    /// invisible to `new-session -A` and keeps holding the ports the new run is
+    /// about to bind. Start kills it under the current names too — the same
+    /// best-effort `TmuxSession.killRunSession` makes on archive.
+    func test_start_alsoKillsTheIncomingRunsLegacyNameKeyedSession() {
+        let recorder = Recorder()
+        let session = makeSession(recorder)
+        let withLegacy = ProcessCompose.RunSession.TmuxContext(
+            path: tmuxContext.path,
+            sessionName: tmuxContext.sessionName,
+            legacySessionName: "atelier/proj/work/run"
+        )
+
+        session.start(context(tmux: withLegacy))
+
+        XCTAssertTrue(recorder.contains(.killTmux(session: "atelier/proj/work/run")), "\(recorder.log)")
+        XCTAssertTrue(recorder.contains(.killTmux(session: tmuxContext.sessionName)))
+    }
+
     /// And it is killed exactly once when the two are the same session, which is
     /// the ordinary case — the name is derived from the project and workstream,
     /// so a re-Start names what the last Start recorded.

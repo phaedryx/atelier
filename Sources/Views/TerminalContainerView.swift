@@ -1537,7 +1537,8 @@ struct TerminalContainerView: View {
         let tmux: ProcessCompose.RunSession.TmuxContext? = if useTmux, let tmuxPath = appEnv.toolStatus.tmux.path {
             ProcessCompose.RunSession.TmuxContext(
                 path: tmuxPath,
-                sessionName: TmuxSession.sessionName(workstreamID: workstreamID, role: "run")
+                sessionName: TmuxSession.sessionName(workstreamID: workstreamID, role: "run"),
+                legacySessionName: TmuxSession.legacySessionName(project: projectName, workstream: workstreamName, role: "run")
             )
         } else {
             nil

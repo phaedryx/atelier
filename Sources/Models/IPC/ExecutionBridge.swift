@@ -307,7 +307,8 @@ extension IPC {
                 tmux: target.tmuxPath.map { path in
                     ProcessCompose.RunSession.TmuxContext(
                         path: path,
-                        sessionName: TmuxSession.sessionName(workstreamID: target.workstreamID, role: "run")
+                        sessionName: TmuxSession.sessionName(workstreamID: target.workstreamID, role: "run"),
+                        legacySessionName: TmuxSession.legacySessionName(project: target.projectName, workstream: target.workstreamName, role: "run")
                     )
                 },
                 shell: target.shell
