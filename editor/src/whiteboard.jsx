@@ -307,6 +307,14 @@ const save = () => {
   if (!api) return
   // Nothing is pending once a save runs, however it was reached. This is what
   // lets `__whiteboardFlush` tell a pending save from a timer that already fired.
+  //
+  // **Cancelled, not only forgotten.** An onChange can arm the debounce between
+  // `saveNow()` clearing it and its `save()` running. Nulling the handle alone
+  // orphaned that timer — nothing could clear it any more — and it fired 800ms
+  // later as a second, redundant save of a scene this one already wrote. The
+  // harness's "an agent write costs exactly one save" caught it, about one run
+  // in two.
+  if (saveTimer) clearTimeout(saveTimer)
   saveTimer = null
   const rev = ++revision
   // Whatever brought us here, this is now what is on disk. At a debounce fire
