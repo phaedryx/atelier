@@ -385,9 +385,12 @@ When adding, removing, or changing keyboard shortcuts:
    the palette has focus; acting on all of them is how ⌘W in the New Workstream
    sheet closed the Execution tab behind it and stopped the dev stack. The gate
    passes the event through untouched unless it is in the main window with no
-   sheet, no app-modal session and no palette (`CommandPaletteVisibility`, which
+   sheet, no app-modal session, no palette (`CommandPaletteVisibility`, which
    `ContentView` mirrors because the palette is an overlay no window check
-   sees). Passing ⌘W through is safe only because `CommandGroup(replacing:
+   sees) and no text field holding the keyboard. That last one is a behaviour
+   change worth knowing: ⌘W, ⌘[/], ⌘{/}, ⌘1-9 and ⌘L do nothing while the
+   sidebar rename or the browser address bar is being edited — including right
+   after ⌘L put the caret there. Press Esc or click out first. Passing ⌘W through is safe only because `CommandGroup(replacing:
    .saveItem)` removes SwiftUI's File ▸ Close — put that item back and an
    unclaimed ⌘W closes the app's only window.
 

@@ -22,6 +22,9 @@ import AppKit
 /// window server; `current(for:)` is the only place AppKit is read.
 struct KeyMonitorGate: Equatable {
     /// The event's window is a sheet (the New Workstream sheet, Clone, …).
+    /// Belt and braces: a sheet is never `NSApp.mainWindow`, so
+    /// `eventWindowIsMain` already refuses it. Kept so the gate's contract does
+    /// not depend on that AppKit detail.
     var eventWindowIsSheet: Bool
     /// The event's window has a sheet over it.
     var eventWindowHasAttachedSheet: Bool
@@ -32,6 +35,10 @@ struct KeyMonitorGate: Equatable {
     /// The command palette is up. It is an overlay *inside* the main window, so
     /// no window check sees it; `CommandPaletteVisibility` carries it.
     var commandPaletteIsShowing: Bool
+    /// A text field in the window has the keyboard — the sidebar rename, the
+    /// browser address bar, the palette's own field. ⌘W there meant to close
+    /// nothing, and used to close the active tab.
+    var responderIsFieldEditor: Bool
 
     var mayIntercept: Bool {
         eventWindowIsMain
@@ -39,6 +46,7 @@ struct KeyMonitorGate: Equatable {
             && !eventWindowHasAttachedSheet
             && !appHasModalWindow
             && !commandPaletteIsShowing
+            && !responderIsFieldEditor
     }
 
     @MainActor
@@ -49,7 +57,8 @@ struct KeyMonitorGate: Equatable {
             eventWindowHasAttachedSheet: window?.attachedSheet != nil,
             appHasModalWindow: NSApp.modalWindow != nil,
             eventWindowIsMain: window.map { $0 === NSApp.mainWindow } ?? false,
-            commandPaletteIsShowing: CommandPaletteVisibility.isShowing
+            commandPaletteIsShowing: CommandPaletteVisibility.isShowing,
+            responderIsFieldEditor: (window?.firstResponder as? NSTextView)?.isFieldEditor == true
         )
     }
 }
@@ -57,7 +66,10 @@ struct KeyMonitorGate: Equatable {
 /// Whether the command palette is on screen, for the key monitors.
 ///
 /// The palette's own state is `ContentView`'s `@State`, which `AppDelegate`'s
-/// monitor cannot reach; `ContentView` mirrors it here on every change. A
+/// monitor cannot reach; `ContentView` mirrors it here from an `onChange` on
+/// that state, at the always-mounted root — not from the overlay's
+/// `onAppear`/`onDisappear`, which an animated removal fires late enough for a
+/// quick close-and-reopen to leave this `false` under an open palette. A
 /// static rather than an environment value because its two readers are
 /// `NSEvent` monitor closures, not views.
 @MainActor

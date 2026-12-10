@@ -336,6 +336,13 @@ struct ContentView: View {
     var body: some View {
         navigationView
             .overlay { commandPaletteOverlay }
+            // The key monitors read this, because the palette is an overlay
+            // inside the main window and no window check can see it. Mirrored
+            // from the state, here at the root, rather than from the overlay's
+            // appear/disappear — see `CommandPaletteVisibility`.
+            .onChange(of: showCommandPalette) { _, isShowing in
+                CommandPaletteVisibility.isShowing = isShowing
+            }
             // The one receiver for every app-level command. It is here rather
             // than in either half of the split below because `ContentView` is
             // the always-mounted root: an `.onReceive` in a `@ViewBuilder`
@@ -743,11 +750,6 @@ struct ContentView: View {
                 .padding(.top, 120)
             }
             .transition(.opacity)
-            // The key monitors read this, because the palette is an overlay
-            // inside the main window and no window check can see it. See
-            // `KeyMonitorGate`.
-            .onAppear { CommandPaletteVisibility.isShowing = true }
-            .onDisappear { CommandPaletteVisibility.isShowing = false }
         }
     }
 
