@@ -9,7 +9,10 @@ The launcher monitors the child process tree for listening TCP ports using `libp
 state to `~/Library/Caches/<AppConstants.appID>/run-state/<workstream-id>.json` — see the
 **Paths** section below for what `appID` resolves to per build variant, and do not re-spell the
 three here, which is how this line came to name only the release one. The app watches these files
-via FSEvents and retargets the embedded browser when a port is detected.
+via FSEvents and retargets the embedded browser when a port is detected. The snapshot also records the port-shaped
+variables the run was started with (`environmentPorts`, filtered by `RunState.portValues`), so a
+port plan re-resolved while the run is live keeps each name on its own number — see
+`docs/agents/execution-and-config.md`.
 
 ### Child processes
 Everything that spawns a child goes through `ProcessRunner`, which enforces a

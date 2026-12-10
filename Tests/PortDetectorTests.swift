@@ -176,6 +176,41 @@ final class PortDetectorTests: XCTestCase {
         XCTAssertNil(snapshot.environmentPorts)
     }
 
+    /// The end-to-end half of `environmentPorts`: the built `atelier-run`
+    /// really records the port values it was started with. Without this, a
+    /// launcher that wrote nothing would leave `liveRunPorts` empty and every
+    /// name drifting again, with every other test still green. The helper
+    /// inherits `XCTestConfigurationFilePath`, so it writes to the same test
+    /// cache `RunState.Store` reads here.
+    func testTheBuiltLauncherRecordsThePortValuesItWasStartedWith() throws {
+        let launcher = try XCTUnwrap(RunLauncher.executableURL(), "the atelier-run helper is not in the test host")
+        let process = Process()
+        process.executableURL = launcher
+        process.arguments = ["--workstream-id", workstreamID.uuidString.lowercased(), "--", "/bin/sleep", "30"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["WEB_PORT"] = "41234"
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer {
+            process.terminate()
+            process.waitUntilExit()
+        }
+
+        let deadline = Date().addingTimeInterval(5)
+        var snapshot: RunState.Snapshot?
+        while Date() < deadline {
+            snapshot = RunState.Store.load(for: workstreamID)
+            if snapshot != nil {
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let written = try XCTUnwrap(snapshot, "atelier-run never wrote a snapshot")
+        XCTAssertEqual(written.environmentPorts?["WEB_PORT"], 41234)
+    }
+
     /// Defect B, from the consumer's side: with no `.stopped` snapshot ever written, a
     /// caller watching the store — `Port.Detector` — must still observe the run ending.
     /// Removing the file is the whole signal; this asserts that removal alone drives the
