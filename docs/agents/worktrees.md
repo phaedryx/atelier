@@ -130,9 +130,17 @@ contains the project directory is refused before git runs (equality was the only
 parent directory sailed through); a path `git worktree list` still names keeps git's refusal —
 which is what makes `git worktree lock` hold; and a directory with a `.git` that does not point
 into this repository's `<common-dir>/worktrees/` — another clone, another repository's worktree —
-is refused as not ours. A directory with no `.git` at all is still removed: that is what an
-interrupted removal leaves, and the orphan tests in `Tests/GitOperationsTests.swift` pin it. See
+is refused as not ours. A directory with no `.git` at all is still removed, **and that is checked
+before registration**: `git worktree remove` deletes the work tree before its admin entry, so an
+interrupted removal leaves exactly that — no `.git`, still listed — and git refuses it on every
+retry. The orphan tests in `Tests/GitOperationsTests.swift` pin both. See
 `forgottenWorktreeRefusal`.
+
+**No branch is deleted while its worktree survives.** Both purges read the branch name from the
+worktree before removing it, and that name belongs to whatever repository owns the directory. When
+`removeWorktree` refuses it as another clone, `branch -D` of that name in the project would delete
+the user's own same-named branch; any other refusal leaves the branch checked out, where
+`branch -D` fails anyway. `Archiver.removeWorktreeThenBranch` therefore stops at a failed removal.
 
 **The warning is asked twice.** `PurgeConfirmation.present` computes it when the alert is raised,
 and `perform` runs the same probe again when the user clicks, because the agent goes on writing

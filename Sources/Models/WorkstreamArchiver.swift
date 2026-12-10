@@ -261,6 +261,47 @@ extension Workstream {
             workstream.branchPreexisted != true
         }
 
+        /// Remove `worktreePath`, then `branch -D` `branchName` in the project —
+        /// but only once the worktree is actually gone.
+        ///
+        /// `branchName` was read from whatever repository owns `worktreePath`.
+        /// When `removeWorktree` refuses the directory as not this repository's
+        /// (another clone sitting where the worktree was expected), that branch
+        /// name is *theirs*, and deleting a same-named branch in the project
+        /// would take the user's work with it. Any other refusal leaves the branch
+        /// checked out in a worktree git still has, where `branch -D` fails
+        /// anyway, so skipping on every failure costs nothing.
+        ///
+        /// Logged here rather than left to the caller: a purge that could not
+        /// remove the worktree used to be found out from a *later* `worktree
+        /// list`, which says it is still registered and not one word about why.
+        /// git's stderr — "contains modified files", "is a main working tree" — is
+        /// the answer, and this is the only place it exists.
+        /// Blocks on git; call it off the main actor and the cooperative pool.
+        nonisolated static func removeWorktreeThenBranch(
+            projectDirectory: String,
+            worktreePath: String,
+            branchName: String?,
+            caller: String
+        ) {
+            if case let .failure(failure) = Git.Operations.removeWorktree(
+                projectPath: projectDirectory, worktreePath: worktreePath
+            ) {
+                logger.error("[Atelier] \(caller, privacy: .public) could not remove the worktree: \(failure.description, privacy: .public)")
+                if let branchName {
+                    logger.notice("[Atelier] \(caller, privacy: .public) kept branch \(branchName, privacy: .public): its worktree is still there")
+                }
+                return
+            }
+            if let branchName,
+               case let .failure(failure) = Git.Operations.deleteLocalBranch(
+                   at: projectDirectory, branchName: branchName
+               )
+            {
+                logger.error("[Atelier] \(caller, privacy: .public) could not delete branch \(branchName, privacy: .public): \(failure.description, privacy: .public)")
+            }
+        }
+
         /// The same decision against a bare path.
         ///
         /// Split out so the probe can be handed to a background queue carrying
@@ -508,27 +549,15 @@ extension Workstream {
                                     projectDirectory: projectDir,
                                     slot: slot
                                 )
-                                // Logged here rather than left to the caller: a purge
-                                // that cannot remove the worktree used to be found out
-                                // from a *later* `worktree list`, which says the
-                                // worktree is still registered and not one word about
-                                // why. git's own stderr — "contains modified files",
-                                // "is a main working tree" — is the answer, and this
-                                // is the only place it exists.
-                                if case let .failure(failure) = Git.Operations.removeWorktree(
-                                    projectPath: projectDir, worktreePath: worktreePath
-                                ) {
-                                    logger.error("[Atelier] purge could not remove the worktree: \(failure.description, privacy: .public)")
-                                }
                                 if let branchName, !deletesBranch {
-                                    logger.notice("[Atelier] purge kept branch \(branchName, privacy: .public): it existed before this workstream")
-                                } else if let branchName,
-                                          case let .failure(failure) = Git.Operations.deleteLocalBranch(
-                                              at: projectDir, branchName: branchName
-                                          )
-                                {
-                                    logger.error("[Atelier] purge could not delete branch \(branchName, privacy: .public): \(failure.description, privacy: .public)")
+                                    logger.notice("[Atelier] purge will keep branch \(branchName, privacy: .public): it existed before this workstream")
                                 }
+                                removeWorktreeThenBranch(
+                                    projectDirectory: projectDir,
+                                    worktreePath: worktreePath,
+                                    branchName: deletesBranch ? branchName : nil,
+                                    caller: "purge"
+                                )
                             }
                             Git.Operations.fetchDefaultBranch(at: projectDir)
                             if let tmuxPath {
@@ -755,20 +784,12 @@ extension Workstream {
                     DispatchQueue.global(qos: .utility).async {
                         // Before the worktree is removed out from under it.
                         let branchName = Git.Operations.currentBranch(at: worktreePath)
-                        // Same as `purge`: git's stderr is the only account of why an
-                        // orphan could not be removed, and nothing downstream can recover it.
-                        if case let .failure(failure) = Git.Operations.removeWorktree(
-                            projectPath: projectDirectory, worktreePath: worktreePath
-                        ) {
-                            logger.error("[Atelier] orphan purge could not remove the worktree: \(failure.description, privacy: .public)")
-                        }
-                        if let branchName,
-                           case let .failure(failure) = Git.Operations.deleteLocalBranch(
-                               at: projectDirectory, branchName: branchName
-                           )
-                        {
-                            logger.error("[Atelier] orphan purge could not delete branch \(branchName, privacy: .public): \(failure.description, privacy: .public)")
-                        }
+                        removeWorktreeThenBranch(
+                            projectDirectory: projectDirectory,
+                            worktreePath: worktreePath,
+                            branchName: branchName,
+                            caller: "orphan purge"
+                        )
                         Git.Operations.fetchDefaultBranch(at: projectDirectory)
                         continuation.resume()
                     }

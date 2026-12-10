@@ -203,6 +203,46 @@ final class WorkstreamArchiverPurgeTests: XCTestCase {
         XCTAssertFalse(Workstream.Archiver.purgeDeletesBranch(of: adopted))
     }
 
+    /// The branch name a purge deletes is read from whatever repository owns
+    /// the worktree path. When that is another clone, `removeWorktree` refuses
+    /// it — and the same-named branch in the project must not be deleted on
+    /// the strength of a name read from someone else's repository.
+    func testPurgeKeepsTheProjectsBranchWhenTheWorktreeWasRefusedAsForeign() throws {
+        let project = try makeCleanClone()
+        XCTAssertTrue(runGit(["branch", "feature-x"], in: project))
+        let foreign = project.appendingPathComponent("vendor-clone")
+        try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: true)
+        XCTAssertTrue(runGit(["init", "-q", "-b", "feature-x"], in: foreign))
+        XCTAssertTrue(runGit(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                              "commit", "--allow-empty", "-m", "theirs"], in: foreign))
+        let branchName = Git.Operations.currentBranch(at: foreign.path)
+        XCTAssertEqual(branchName, "feature-x", "precondition")
+
+        Workstream.Archiver.removeWorktreeThenBranch(
+            projectDirectory: project.path, worktreePath: foreign.path, branchName: branchName, caller: "test"
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: foreign.path), "precondition: removal was refused")
+        XCTAssertEqual(
+            Git.Operations.localBranchExists("feature-x", at: project.path), true,
+            "the project's branch was deleted on a name read from another repository"
+        )
+    }
+
+    /// The control: a worktree that does go takes its branch with it.
+    func testPurgeDeletesTheBranchOnceTheWorktreeIsGone() throws {
+        let project = try makeCleanClone()
+        let worktree = project.deletingLastPathComponent().appendingPathComponent("feature-y")
+        XCTAssertTrue(runGit(["worktree", "add", "-q", "-b", "feature-y", worktree.path], in: project))
+
+        Workstream.Archiver.removeWorktreeThenBranch(
+            projectDirectory: project.path, worktreePath: worktree.path, branchName: "feature-y", caller: "test"
+        )
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktree.path))
+        XCTAssertEqual(Git.Operations.localBranchExists("feature-y", at: project.path), false)
+    }
+
     private func makeNonRepositoryDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
