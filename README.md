@@ -10,8 +10,9 @@ This is a personal fork of [Factory Floor](https://github.com/alltuner/factoryfl
 
 ## What a workstream gives you
 
-- **Coding Agent** — a terminal running Claude Code in that worktree, with the
-  agent's state reflected in the sidebar.
+- **Coding Agent** — a terminal running Claude Code in that worktree. The
+  sidebar row shows the agent's state, current activity and context use, plus a
+  card for each running subagent — see [docs/agent-roster.md](docs/agent-roster.md).
 - **Changes** — the branch's diff, with review comments you can leave on a line
   and hand to the agent.
 - **Execution** — the project's dev stack, run through process-compose, with a
@@ -23,11 +24,22 @@ This is a personal fork of [Factory Floor](https://github.com/alltuner/factoryfl
   from, if there is one.
 - Terminals, editors (Monaco) and browser tabs, opened as you need them.
 
-Atelier gives each Coding Agent an MCP server over which it can act on its own
+Turn on **Agent messaging** (Settings → Coding Agent; off by default) and each
+Coding Agent gets an MCP server, `atelier-ipc`, over which it can act on its own
 workstream — open tabs, read your review comments, start the stack, run a check,
-draw on the whiteboard. Turn on **Agent messaging** (Settings → Coding Agent) and
-agents in different workstreams can find each other and exchange messages too. A
+draw on the whiteboard — start more agents, either a second agent tab on the same
+branch (Claude Code, or Cursor CLI's `cursor-agent`) or a new workstream with its
+own branch, and find, message and hand work to agents in other workstreams. A
 command palette (⌘⇧P) reaches everything above.
+
+Right-click a workstream in the sidebar to rename it, give it a color **group**
+(agents can see and filter by it), **Remove** it (⌘⇧W) — its terminals and agent are
+stopped, the worktree stays on disk — or **Purge** it, which also deletes the
+worktree and its local branch.
+
+**Shortcut** (Settings → Integrations): with an API token saved, each project
+row gets a button that creates a workstream from a Shortcut story, named by the
+story's branch name or a pattern of your own, and the Info tab carries the story.
 
 ## Install
 
@@ -124,7 +136,7 @@ The three namespaces in the execution file:
 |-----------|--------------|
 | `prepare` | Before every Start, to completion; a failure stops `execute` |
 | `execute` | The long-lived stack, shown in the Execution tab's process table |
-| `dispose` | Once, when a workstream is archived |
+| `dispose` | Once, when a workstream is purged |
 
 Atelier runs the execution file through
 [process-compose](https://f1bonacc1.github.io/process-compose/), which is a
