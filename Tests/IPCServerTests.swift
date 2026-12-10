@@ -682,23 +682,23 @@ final class IPCServerTests: XCTestCase {
             return environment
         }
 
-        let survivor = try MCPProcess(helper: helper, environment: environment(workstream: "wry-amber-lexer"))
+        let survivor = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "wry-amber-lexer"))
         XCTAssertNotNil(survivor.callTool("register_peer", ["name": "survivor", "role": "keeps going"]))
 
         server.stop()
         let downDeadline = Date().addingTimeInterval(5)
-        while Date() < downDeadline, IPC.Endpoint.read() != nil {
+        while Date() < downDeadline, IPC.Endpoint.read(from: server.endpointURL) != nil {
             usleep(20_000)
         }
         // Answered with a failure rather than a payload; the text is not the point.
         _ = survivor.callTool("list_peers")
 
-        let restarted = IPC.Server(service: IPC.Service())
+        let restarted = IPC.Server(service: IPC.Service(), endpointURL: server.endpointURL)
         defer { restarted.stop() }
         restarted.start()
         /// Both sides start nil, so "equal" is not "published".
         func published() -> Bool {
-            guard let port = IPC.Endpoint.read()?.port else { return false }
+            guard let port = IPC.Endpoint.read(from: restarted.endpointURL)?.port else { return false }
             return port == restarted.boundPort
         }
         let deadline = Date().addingTimeInterval(5)
@@ -709,7 +709,7 @@ final class IPCServerTests: XCTestCase {
 
         _ = survivor.callTool("list_peers")
 
-        let observer = try MCPProcess(helper: helper, environment: environment(workstream: "bold-crimson-parser"))
+        let observer = try MCPProcess(helper: helper, endpoint: server.endpointURL, environment: environment(workstream: "bold-crimson-parser"))
         XCTAssertNotNil(observer.callTool("register_peer", ["name": "observer"]))
         let listed = try XCTUnwrap(observer.callTool("list_peers"))
         XCTAssertTrue(listed.contains("survivor"), "expected the re-registered peer, got: \(listed)")

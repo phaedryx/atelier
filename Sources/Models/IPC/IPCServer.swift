@@ -108,7 +108,7 @@ extension IPC {
                         guard let self, listener === newListener else { return }
                         listener = nil
                         currentPort = nil
-                        try? FileManager.default.removeItem(at: Endpoint.fileURL)
+                        try? FileManager.default.removeItem(at: endpointURL)
                     case .cancelled:
                         logger.info("IPC listener cancelled")
                     default:
