@@ -85,6 +85,39 @@ final class GitHubRemoteVisibilityTests: XCTestCase {
         )
     }
 
+    /// SSH reaches GitHub under names that are not `github.com`: a per-account
+    /// host alias from `~/.ssh/config` (`github.com-work`), and GitHub's own
+    /// port-443 endpoint. The substring check accepted both, so the exact-host
+    /// check must too, or those projects lose every GitHub action. Only over SSH:
+    /// an alias means nothing to an HTTPS remote.
+    func testGitHubSSHAliasesCountAsGitHubRemotes() {
+        for remote in [
+            "git@github.com-work:acme/widgets.git",
+            "ssh://git@github.com-personal/acme/widgets.git",
+            "ssh://git@ssh.github.com:443/acme/widgets.git",
+        ] {
+            XCTAssertTrue(GitHub.Operations.isGitHubRemote(remote), remote)
+        }
+        for remote in [
+            "https://github.com-work/acme/widgets.git",
+            "git@github.com.evil.example:acme/widgets.git",
+        ] {
+            XCTAssertFalse(GitHub.Operations.isGitHubRemote(remote), remote)
+        }
+    }
+
+    /// The alias is a local SSH name; the browser needs github.com.
+    func testBrowserURLMapsSSHAliasesToGitHub() {
+        XCTAssertEqual(
+            GitHub.Operations.browserURL(from: "git@github.com-work:acme/widgets.git")?.absoluteString,
+            "https://github.com/acme/widgets"
+        )
+        XCTAssertEqual(
+            GitHub.Operations.browserURL(from: "ssh://git@ssh.github.com:443/acme/widgets.git")?.absoluteString,
+            "https://github.com/acme/widgets"
+        )
+    }
+
     // MARK: - The button's gate
 
     /// Near-tautological on its own; it is here to name the input in a place a reader edits.

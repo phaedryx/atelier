@@ -243,28 +243,46 @@ extension GitHub {
             return remote
         }
 
-        /// Whether a remote URL's *host* is github.com — scp-style
+        /// Whether a remote URL's *host* is GitHub — scp-style
         /// (`git@github.com:o/r`), `ssh://` and `https://` alike.
         ///
         /// This was `contains("github.com")`, which also matched
         /// `github.com.evil.example`, `notgithub.com`, and any host with
-        /// `github.com` in its path.
+        /// `github.com` in its path. See `isGitHubHost` for the SSH spellings
+        /// that substring check accepted and this one must keep.
         static func isGitHubRemote(_ remote: String) -> Bool {
-            remoteHost(remote)?.lowercased() == "github.com"
+            guard let (host, viaSSH) = remoteHost(remote) else { return false }
+            return isGitHubHost(host, viaSSH: viaSSH)
         }
 
-        private static func remoteHost(_ remote: String) -> String? {
+        /// github.com itself, and over SSH the two other names that reach it:
+        /// `ssh.github.com` (GitHub's port-443 endpoint) and a per-account host
+        /// alias spelled `github.com-<name>` in `~/.ssh/config`, the usual way to
+        /// use two GitHub accounts on one machine. An alias is a local SSH name,
+        /// so it means nothing to an HTTPS remote and is not accepted there.
+        private static func isGitHubHost(_ host: String, viaSSH: Bool) -> Bool {
+            let host = host.lowercased()
+            if host == "github.com" {
+                return true
+            }
+            guard viaSSH else { return false }
+            return host == "ssh.github.com" || host.hasPrefix("github.com-")
+        }
+
+        /// The host a remote names, and whether it is reached over SSH.
+        private static func remoteHost(_ remote: String) -> (host: String, viaSSH: Bool)? {
             let trimmed = remote.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.contains("://") {
-                return URLComponents(string: trimmed)?.host
+                guard let components = URLComponents(string: trimmed), let host = components.host else { return nil }
+                return (host, components.scheme?.lowercased() == "ssh")
             }
             // scp-style: [user@]host:path
             guard let colon = trimmed.firstIndex(of: ":") else { return nil }
             let authority = trimmed[..<colon]
             if let at = authority.lastIndex(of: "@") {
-                return String(authority[authority.index(after: at)...])
+                return (String(authority[authority.index(after: at)...]), true)
             }
-            return String(authority)
+            return (String(authority), true)
         }
 
         /// Check if the project has a GitHub remote.
@@ -301,11 +319,26 @@ extension GitHub {
                !cleaned.hasPrefix("https://"),
                !cleaned.hasPrefix("ssh://")
             {
-                let host = cleaned[cleaned.index(after: atIndex) ..< colonIndex]
+                let host = String(cleaned[cleaned.index(after: atIndex) ..< colonIndex])
                 let path = cleaned[cleaned.index(after: colonIndex)...]
-                return URL(string: "https://\(host)/\(path)")
+                // An SSH alias for GitHub is a name only `ssh` resolves.
+                let webHost = isGitHubHost(host, viaSSH: true) ? "github.com" : host
+                return URL(string: "https://\(webHost)/\(path)")
             }
-            // ssh://git@github.com/owner/repo
+            // ssh://git@github.com/owner/repo, and its aliases — including
+            // ssh.github.com:443, whose port is SSH's and not the website's.
+            if cleaned.hasPrefix("ssh://"),
+               var components = URLComponents(string: cleaned),
+               let host = components.host,
+               isGitHubHost(host, viaSSH: true)
+            {
+                components.scheme = "https"
+                components.user = nil
+                components.password = nil
+                components.host = "github.com"
+                components.port = nil
+                return components.url
+            }
             if cleaned.hasPrefix("ssh://") {
                 cleaned = cleaned.replacingOccurrences(of: "ssh://", with: "https://")
                 if let atIndex = cleaned.firstIndex(of: "@") {
