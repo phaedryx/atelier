@@ -28,8 +28,24 @@ extension IPC {
         let port: UInt16
         let token: String
 
+        /// Test-only. Under XCTest, a helper the suite launches reads its endpoint
+        /// from this path instead of the shared file: every test host on the
+        /// machine shares `atelier-tests/ipc.json`, and a server stopping deletes
+        /// it out from under a sibling suite. Ignored outside XCTest, so a
+        /// shipping helper cannot be pointed anywhere else.
+        static let testOverrideVariable = "ATELIER_TEST_IPC_ENDPOINT"
+
         static var fileURL: URL {
-            AppConstants.cacheDirectory.appendingPathComponent("ipc.json")
+            fileURL(environment: ProcessInfo.processInfo.environment)
+        }
+
+        static func fileURL(environment: [String: String]) -> URL {
+            if isRunningXCTest(environment: environment),
+               let path = environment[testOverrideVariable], !path.isEmpty
+            {
+                return URL(fileURLWithPath: path)
+            }
+            return AppConstants.cacheDirectory.appendingPathComponent("ipc.json")
         }
 
         static func read(from url: URL = Endpoint.fileURL) -> Endpoint? {

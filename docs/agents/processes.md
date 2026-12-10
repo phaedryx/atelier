@@ -179,6 +179,18 @@ to a CLI shim on `PATH` (`code`, `zed`): a GUI app's environment never read the
   run-state, tmux.conf and the process-compose phase sockets. The split is
   load-bearing: both variants shared one directory, so quitting a debug build
   swept a release build's live phase servers.
+- `atelier-tests` is keyed on `isRunningXCTest()`, not on the process, so every
+  concurrent test host on the machine — one per worktree running the suite —
+  shares it. A test must never sweep or delete anything there wholesale: it
+  passes its own temp directory (`stopAllServers(binary:in:)`,
+  `LaunchLogger.log(_:in:defaults:)`, `IPC.Server(service:endpointURL:)`) or
+  touches only paths it created. A test that launches `atelier-mcp` points it at
+  its server's private file with `IPC.Endpoint.testOverrideVariable`, which the
+  helper honours only under XCTest. `PhaseExecutorTests`' orphan sweep is the one
+  deliberate exception, and it is age-filtered for exactly this reason. The test host is also the debug app, so
+  `UserDefaults.standard` under test is the developer's own debug settings:
+  inject a `UserDefaults(suiteName:)`, or snapshot and restore with
+  `preserveStandardDefaults` where there is no seam.
 - Worktrees: beside the repository when the project uses the README's bare-repo layout
   (a `.bare` directory with a `.git` file next to it), so a worktree for `/repos/app` is
   created at `/repos/app/<name>`. Any other layout — an ordinary clone, a plain

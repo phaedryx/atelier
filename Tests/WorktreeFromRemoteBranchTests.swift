@@ -294,20 +294,7 @@ final class WorktreeFromRemoteBranchTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = args
-        process.currentDirectoryURL = dir
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            XCTFail("could not launch git \(args.joined(separator: " ")): \(error)", file: file, line: line)
-            return false
-        }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+        TestGit.run(args, in: dir, file: file, line: line)?.succeeded ?? false
     }
 
     private func gitOutput(
@@ -316,21 +303,6 @@ final class WorktreeFromRemoteBranchTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> String {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = args
-        process.currentDirectoryURL = dir
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            XCTFail("could not launch git \(args.joined(separator: " ")): \(error)", file: file, line: line)
-            return ""
-        }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        TestGit.run(args, in: dir, file: file, line: line)?.stdout ?? ""
     }
 }

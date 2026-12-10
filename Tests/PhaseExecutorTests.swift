@@ -717,23 +717,31 @@ final class PhaseOutcomeReportingTests: XCTestCase {
 
     // MARK: - Quit-time server sweep
 
+    /// A directory of this test's own. The default sweep directory is the
+    /// `atelier-tests` cache that every concurrent test host on the machine
+    /// shares, and `/usr/bin/true down` "succeeds", so sweeping the default
+    /// deleted the live sockets of sibling worktrees' tests mid-run.
+    private func makeSweepDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sweep-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
     /// `shutDown` deletes the socket path whether or not the `down` succeeded,
     /// so the files disappearing is the observable proof that the sweep visited
     /// every one. `/usr/bin/true` stands in for the binary: this asserts the
     /// iteration, not process-compose's behaviour.
     func testStopAllServersVisitsEverySocket() throws {
-        ProcessCompose.PhaseRunner.ensureSocketDirectory()
-        let directory = ProcessCompose.PhaseRunner.socketDirectory
+        let directory = try makeSweepDirectory()
         let sockets = (0 ..< 3).map { directory.appendingPathComponent("sweep-\($0).sock") }
         let ignored = directory.appendingPathComponent("not-a-socket.txt")
         for url in sockets + [ignored] {
             try Data("x".utf8).write(to: url)
         }
-        defer { for url in sockets + [ignored] {
-            try? FileManager.default.removeItem(at: url)
-        } }
 
-        ProcessCompose.PhaseExecutor.stopAllServers(binary: "/usr/bin/true", timeout: 10)
+        ProcessCompose.PhaseExecutor.stopAllServers(binary: "/usr/bin/true", in: directory, timeout: 10)
 
         for url in sockets {
             XCTAssertFalse(
@@ -747,13 +755,32 @@ final class PhaseOutcomeReportingTests: XCTestCase {
         )
     }
 
-    func testStopAllServersDoesNothingWithNoSockets() {
+    /// The guard for the isolation itself: a socket in the shared default
+    /// directory — standing in for a sibling test host's live server — must
+    /// survive a sweep pointed elsewhere.
+    func testStopAllServersLeavesTheSharedDirectoryAlone() throws {
+        let directory = try makeSweepDirectory()
+        try Data("x".utf8).write(to: directory.appendingPathComponent("mine.sock"))
         ProcessCompose.PhaseRunner.ensureSocketDirectory()
-        let stray = ProcessCompose.PhaseRunner.socketDirectory.appendingPathComponent("keep.txt")
-        try? Data("x".utf8).write(to: stray)
-        defer { try? FileManager.default.removeItem(at: stray) }
+        let sibling = ProcessCompose.PhaseRunner.socketDirectory
+            .appendingPathComponent("sibling-\(UUID().uuidString).sock")
+        try Data("x".utf8).write(to: sibling)
+        defer { try? FileManager.default.removeItem(at: sibling) }
 
-        ProcessCompose.PhaseExecutor.stopAllServers(binary: "/usr/bin/true", timeout: 1)
+        ProcessCompose.PhaseExecutor.stopAllServers(binary: "/usr/bin/true", in: directory, timeout: 10)
+
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: sibling.path),
+            "a sweep of a test's own directory reached the shared one"
+        )
+    }
+
+    func testStopAllServersDoesNothingWithNoSockets() throws {
+        let directory = try makeSweepDirectory()
+        let stray = directory.appendingPathComponent("keep.txt")
+        try Data("x".utf8).write(to: stray)
+
+        ProcessCompose.PhaseExecutor.stopAllServers(binary: "/usr/bin/true", in: directory, timeout: 1)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: stray.path))
     }

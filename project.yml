@@ -19,13 +19,18 @@ settings:
     CODE_SIGNING_REQUIRED: "NO"
 
 
+# Exact versions, because there is no committed Package.resolved: the
+# xcodeproj is generated and gitignored, and the lockfile lives inside it. With
+# `from:` every fresh worktree and every CI run resolved "newest compatible" on
+# its own, so two builds of one commit could link different code. Bump these by
+# hand, deliberately.
 packages:
   swift-cmark:
     url: https://github.com/swiftlang/swift-cmark
-    from: "0.8.0"
+    exactVersion: "0.8.0"
   Yams:
     url: https://github.com/jpsim/Yams
-    from: "5.1.0"
+    exactVersion: "5.4.0"
 
 targets:
   Atelier:
@@ -258,5 +263,12 @@ schemes:
       config: Debug
     test:
       config: Debug
+      # Every git the suite runs — fixture helpers and the production code
+      # under test alike — inherits these, so a developer's ~/.gitconfig
+      # (init.defaultBranch, commit.gpgSign, hooks) cannot make the suite pass
+      # or fail by machine. Pinned by TestGitIsolationTests.
+      environmentVariables:
+        GIT_CONFIG_GLOBAL: /dev/null
+        GIT_CONFIG_NOSYSTEM: "1"
       targets:
         - AtelierTests

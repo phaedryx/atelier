@@ -135,8 +135,9 @@ final class WorktreeHeadWatcherTests: XCTestCase {
             fired.fulfill()
         }
         watcher.sync(paths: [worktree])
-        // The watch attaches asynchronously on the watcher's queue.
-        Thread.sleep(forTimeInterval: 0.2)
+        // The watch attaches asynchronously on the watcher's queue; this read is
+        // a barrier behind it, and the source is resumed in the same block.
+        XCTAssertEqual(watcher.watchedPathsForTesting, [worktree])
 
         try renameBranch(head: head, to: "renamed")
 
@@ -145,22 +146,34 @@ final class WorktreeHeadWatcherTests: XCTestCase {
         watcher.sync(paths: [])
     }
 
+    /// The inverted expectation alone passed trivially if the watch never
+    /// attached, so it is paired with a control: a second worktree that stays
+    /// watched through the same writes must fire, proving events were flowing.
     func testDoesNotFireForAPathRemovedFromTheWatchedSet() throws {
         let (worktree, head) = try makeWorktree("beta")
+        let (control, controlHead) = try makeWorktree("beta-control")
         let stayedQuiet = expectation(description: "no callback after unwatch")
         stayedQuiet.isInverted = true
+        let controlFired = expectation(description: "the still-watched control fired")
+        controlFired.assertForOverFulfill = false
 
-        let watcher = Worktree.HeadWatcher(debounce: .milliseconds(50)) { _ in
-            stayedQuiet.fulfill()
+        let watcher = Worktree.HeadWatcher(debounce: .milliseconds(50)) { path in
+            if path == control {
+                controlFired.fulfill()
+            } else {
+                stayedQuiet.fulfill()
+            }
         }
-        watcher.sync(paths: [worktree])
-        Thread.sleep(forTimeInterval: 0.2)
-        watcher.sync(paths: [])
-        Thread.sleep(forTimeInterval: 0.1)
+        watcher.sync(paths: [worktree, control])
+        XCTAssertEqual(watcher.watchedPathsForTesting, [worktree, control], "both watches must attach first")
+        watcher.sync(paths: [control])
+        XCTAssertEqual(watcher.watchedPathsForTesting, [control])
 
         try renameBranch(head: head, to: "renamed")
+        try renameBranch(head: controlHead, to: "renamed")
 
-        wait(for: [stayedQuiet], timeout: 1)
+        wait(for: [controlFired, stayedQuiet], timeout: 1)
+        watcher.sync(paths: [])
     }
 
     /// A burst of writes must collapse into a single callback — that git dir is
@@ -176,7 +189,7 @@ final class WorktreeHeadWatcherTests: XCTestCase {
             fired.fulfill()
         }
         watcher.sync(paths: [worktree])
-        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(watcher.watchedPathsForTesting, [worktree])
 
         for i in 0 ..< 5 {
             try renameBranch(head: head, to: "burst-\(i)")
@@ -202,15 +215,12 @@ final class WorktreeHeadWatcherTests: XCTestCase {
 
         let watcher = Worktree.HeadWatcher(debounce: .milliseconds(50)) { _ in }
         watcher.sync(paths: [alpha, beta])
-        Thread.sleep(forTimeInterval: 0.2)
         XCTAssertEqual(watcher.watchedPathsForTesting, Set([alpha, beta]))
 
         watcher.sync(paths: [alpha, beta])
-        Thread.sleep(forTimeInterval: 0.1)
         XCTAssertEqual(watcher.watchedPathsForTesting, Set([alpha, beta]))
 
         watcher.sync(paths: [alpha])
-        Thread.sleep(forTimeInterval: 0.1)
         XCTAssertEqual(watcher.watchedPathsForTesting, Set([alpha]))
 
         watcher.sync(paths: [])

@@ -20,13 +20,15 @@ in the README's bare-repo layout and in a plain clone — and it takes a subcomm
 **`editor` and `hooks` cannot fail the run**, and they are written to make that
 true rather than merely likely: each catches its own failure and returns 0.
 Neither is load-bearing. The Monaco copy is only a shortcut past a rebuild that
-needs bun and takes minutes — `dev.sh build` runs `scripts/build-editor.sh` itself
-when the bundle is missing — and a machine without `uv` is not a reason to leave
+needs bun and takes minutes — `dev.sh build` always runs `scripts/build-editor.sh`,
+which rebuilds when the bundle is missing or older than `editor/`'s sources — and
+a machine without `uv` is not a reason to leave
 the worktree unbuilt. Because steps halt on the first failure, a step that
 reported one here would stop a machine with no seed bundle from ever reaching
 `build`. The copy is also staged and moved into place rather than written
 directly, so a copy that breaks halfway cannot leave a partial bundle whose
-`index.html` suppresses the rebuild that is supposed to be the fallback.
+fresh `index.html` — the file build-editor.sh dates the bundle by — suppresses
+the rebuild that is supposed to be the fallback.
 
 **`ghostty` can and does fail the run**, and it is the one step where that is
 the point. `ln -sfn` succeeds whether or not its target exists, so linking is no

@@ -41,21 +41,21 @@ final class IPCServiceTests: XCTestCase {
     private func register(name: String, role: String = "", project: String?, workstream: String = "bold-crimson-parser", workstreamID: UUID = UUID()) async throws -> String {
         let response = await call(.registerPeer, ["name": name, "role": role], as: client(project: project, workstream: workstream, workstreamID: workstreamID))
         guard case let .peer(peer) = response.payload else {
-            throw XCTSkip("register_peer did not return a peer: \(String(describing: response.error))")
+            throw TestFailure("register_peer did not return a peer: \(String(describing: response.error))")
         }
         return peer.id
     }
 
     private func peers(of response: IPC.Response) throws -> [IPC.PeerInfo] {
         guard case let .peerList(list) = response.payload else {
-            throw XCTSkip("expected a peerList payload, got \(String(describing: response.payload ?? nil))")
+            throw TestFailure("expected a peerList payload, got \(String(describing: response.payload ?? nil))")
         }
         return list.peers
     }
 
     private func callerGroup(of response: IPC.Response) throws -> String? {
         guard case let .peerList(list) = response.payload else {
-            throw XCTSkip("expected a peerList payload, got \(String(describing: response.payload ?? nil))")
+            throw TestFailure("expected a peerList payload, got \(String(describing: response.payload ?? nil))")
         }
         return list.callerGroup
     }
@@ -525,14 +525,14 @@ final class IPCServiceTests: XCTestCase {
 
     private func task(of response: IPC.Response) throws -> IPC.TaskInfo {
         guard case let .task(task) = response.payload else {
-            throw XCTSkip("expected a task payload, got \(String(describing: response.payload ?? nil))")
+            throw TestFailure("expected a task payload, got \(String(describing: response.payload ?? nil))")
         }
         return task
     }
 
     private func tasks(of response: IPC.Response) throws -> [IPC.TaskInfo] {
         guard case let .tasks(tasks) = response.payload else {
-            throw XCTSkip("expected a tasks payload, got \(String(describing: response.payload ?? nil))")
+            throw TestFailure("expected a tasks payload, got \(String(describing: response.payload ?? nil))")
         }
         return tasks
     }
@@ -738,7 +738,7 @@ final class IPCServiceTests: XCTestCase {
 
     private func checkpointText(of response: IPC.Response) throws -> String {
         guard case let .text(text) = response.payload else {
-            throw XCTSkip("expected a text payload, got \(String(describing: response.payload))")
+            throw TestFailure("expected a text payload, got \(String(describing: response.payload))")
         }
         return text
     }

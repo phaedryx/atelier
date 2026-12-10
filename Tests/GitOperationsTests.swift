@@ -312,7 +312,7 @@ final class GitOperationsTests: XCTestCase {
         XCTAssertNil(Git.Operations.deleteLocalBranch(at: repoDir.path, branchName: "feature").gitFailure)
 
         // Verify branch no longer exists
-        let result = git(["rev-parse", "--verify", "refs/heads/feature"], in: repoDir)
+        let result = git(["rev-parse", "--verify", "refs/heads/feature"], in: repoDir, mayFail: true)
         XCTAssertFalse(result, "Branch should have been deleted")
     }
 
@@ -1021,8 +1021,8 @@ final class GitOperationsTests: XCTestCase {
         // Branch off, advance both branches.
         git(["checkout", "-b", "feature"], in: repoDir)
         try "feature\n".write(to: file, atomically: true, encoding: .utf8)
-        git(["commit", "-am", "feature work",
-             "-c", "user.email=test@test.com", "-c", "user.name=Test"], in: repoDir)
+        git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+             "commit", "-am", "feature work"], in: repoDir)
 
         // mergeBase(main, HEAD=feature) must be the base commit.
         let mb = Git.Operations.mergeBase(worktreePath: repoDir.path, projectPath: repoDir.path)
@@ -2191,23 +2191,11 @@ final class GitOperationsTests: XCTestCase {
     private func git(
         _ args: [String],
         in dir: URL,
+        mayFail: Bool = false,
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = args
-        process.currentDirectoryURL = dir
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            XCTFail("could not launch git \(args.joined(separator: " ")): \(error)", file: file, line: line)
-            return false
-        }
-        process.waitUntilExit()
-        return process.terminationStatus == 0
+        TestGit.run(args, in: dir, mayFail: mayFail, file: file, line: line)?.succeeded ?? false
     }
 
     /// Same contract as `git(_:in:)`: an unlaunchable git is a test failure, not an
@@ -2218,22 +2206,7 @@ final class GitOperationsTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> String {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = args
-        process.currentDirectoryURL = dir
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            XCTFail("could not launch git \(args.joined(separator: " ")): \(error)", file: file, line: line)
-            return ""
-        }
-        process.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        TestGit.run(args, in: dir, file: file, line: line)?.stdout ?? ""
     }
 
     // MARK: - worktreeDetail availability
@@ -2556,17 +2529,12 @@ final class GitFailureShapeTests: XCTestCase {
     }
 
     @discardableResult
-    private func runGit(_ args: [String], in directory: URL) -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git"] + args
-        process.currentDirectoryURL = directory
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        try? process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return String(data: data, encoding: .utf8) ?? ""
+    private func runGit(
+        _ args: [String],
+        in directory: URL,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> String {
+        TestGit.run(args, in: directory, file: file, line: line)?.stdout ?? ""
     }
 }
