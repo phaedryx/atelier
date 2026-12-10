@@ -2822,6 +2822,17 @@ final class TerminalSurfaceCache: ObservableObject {
         whiteboardHosts.removeValue(forKey: workstreamID)?.teardown()
     }
 
+    /// Whether any board has a live page that could be holding unsaved edits.
+    var hasWhiteboardHosts: Bool {
+        !whiteboardHosts.isEmpty
+    }
+
+    /// Hands every board's debounced edits to disk, for quit — see
+    /// `Whiteboard.Host.flush(_:)`.
+    func flushWhiteboards() async {
+        await Whiteboard.Host.flush(Array(whiteboardHosts.values))
+    }
+
     func quickActionRunner(for workstreamID: UUID) -> QuickAction.Runner {
         if let existing = quickActionRunners[workstreamID] {
             return existing

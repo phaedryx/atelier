@@ -271,6 +271,18 @@ re-broadened back to the claim that was wrong. If a converter bump makes
 `linkStyle` survive, this note and that string are what has to be revisited
 together.
 
+**14. A bound arrow is not moved by `at`, and a deleted arrow leaves no
+binding behind.** Both were found by review, not by a user, and both had the
+usual silent shape. `at` on a bound arrow moved its `x`/`y` and nothing else,
+because `reflowArrowsTouching` redraws arrows bound *to* what moved and never
+the arrow that moved, so the digest still read `m1 → m2` while the picture had
+the arrow at (2000, 9500). Deleting an arrow left its id in both boxes'
+`boundElements`. Excalidraw's `restore` repairs that on the next mount
+(measured), so it was only ever wrong on disk and in memory until a reload.
+Measured red before the fix: 5 of the section's 8 checks failed. The two that
+held were the recolour control and the before-delete precondition, which both
+exist to stop the other checks from passing vacuously.
+
 ### If you change the page
 
 `./scripts/build-editor.sh` first. The harness runs the **built** bundle in

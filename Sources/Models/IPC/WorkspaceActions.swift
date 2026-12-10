@@ -915,6 +915,10 @@ extension WorkspaceActions {
         elementsJSON: String
     ) async throws -> Whiteboard.Added {
         let target = try whiteboardTarget(workstreamID: workstreamID)
+        // One write at a time per board, from its first read of the page to
+        // its apply — see `Whiteboard.Host.beginWrite`.
+        let ticket = try await target.host.beginWrite()
+        defer { target.host.endWrite(ticket) }
         // The live page, not the scene on disk — see `Host.liveState`.
         let live = try await target.host.liveState()
         // Either arm answers with the ids the page reports really landed. For
@@ -968,6 +972,10 @@ extension WorkspaceActions {
         contentJSON: String
     ) async throws -> Whiteboard.Added {
         let target = try whiteboardTarget(workstreamID: workstreamID)
+        // One write at a time per board, from its first read of the page to
+        // its apply — see `Whiteboard.Host.beginWrite`.
+        let ticket = try await target.host.beginWrite()
+        defer { target.host.endWrite(ticket) }
         // The live page, not the scene on disk — see `Host.liveState`. The
         // arrangement needs it for where to start, the same way an unplaced
         // element does.
@@ -1009,6 +1017,10 @@ extension WorkspaceActions {
         caption: String? = nil
     ) async throws -> String {
         let target = try whiteboardTarget(workstreamID: workstreamID)
+        // One write at a time per board, from its first read of the page to
+        // its apply — see `Whiteboard.Host.beginWrite`.
+        let ticket = try await target.host.beginWrite()
+        defer { target.host.endWrite(ticket) }
         let live = try await target.host.liveState()
         let op = try Whiteboard.Write.updatePlan(
             id: id, at: at, text: text, color: color, caption: caption, live: live
@@ -1029,6 +1041,10 @@ extension WorkspaceActions {
         ids: [String]
     ) async throws -> [String] {
         let target = try whiteboardTarget(workstreamID: workstreamID)
+        // One write at a time per board, from its first read of the page to
+        // its apply — see `Whiteboard.Host.beginWrite`.
+        let ticket = try await target.host.beginWrite()
+        defer { target.host.endWrite(ticket) }
         let op = try Whiteboard.Write.deletePlan(ids: ids)
         let removed = try await target.host.apply(op).ids
         // After `apply`, like the other two. A delete that matched nothing still

@@ -200,7 +200,20 @@ Excalidraw behaviours above:
   id that appears nowhere else on the board — the digest lying, which is the one thing this feature
   is organized around not doing. Clearing the binding is Excalidraw's own semantics (the arrow
   survives, unattached) and needs no digest change: an unbound arrow already renders as its
-  position rather than as an endpoint pair.
+  position rather than as an endpoint pair. **It runs the other way too:** a deleted *arrow* is
+  struck from the `boundElements` of the boxes it joined. Excalidraw's `restore` heals that on the
+  next mount (measured), so the stale id lived only on disk and in memory until a reload, but that
+  is no bound on how long the file says something false.
+- **A bound arrow refuses `at`.** Its position is `edgePoints`' answer, and `reflowArrowsTouching`
+  redraws arrows bound *to* what moved, never the moved arrow itself. `at` used to move the arrow's
+  `x`/`y` and nothing else, leaving the digest reporting `n1 → n2` with the arrow drawn elsewhere.
+  Snapping it back would answer `ok` for a move that did not happen, so the page refuses instead
+  (either binding is enough) and names the routes that work. **Which routes depends on the
+  binding.** Moving an endpoint redraws the arrow only when it is bound at both ends to elements
+  still on the board — `reflowArrowsTouching` skips any other — so a half-bound arrow is told to
+  delete and re-add, and only a fully bound one is also offered "move an endpoint". Offering that
+  to a half-bound arrow answered `ok` and left it pointing at nothing. Recolouring a bound arrow is unaffected. The page refuses it rather than Swift because
+  `Live` does not carry bindings. Harness section 14.
 
 **The host is created eagerly by `WorkspaceActions`, not by a view.** The Whiteboard tab renders
 only while the user is looking at that workstream, so relying on `ensureSingleton` to make a view
@@ -208,6 +221,32 @@ build the host would mean an agent's write silently doing nothing whenever the u
 most of the time, and the case the offscreen design exists for. `ensureSingleton` and never
 `activateSingleton`, and every answer says the tab was opened **without taking the selection** and
 names `request_attention`, the rule `open_tab` states.
+
+**A page whose WebContent process dies is reloaded, and from disk.** With no navigation delegate a
+dead page stayed dead: `whiteboardReady` never answered, so every write waited out the 10s readiness
+timeout and said `.notReady` for the rest of the session, while the tab showed nothing.
+`Host.NavigationGuard` now reloads it on `webViewWebContentProcessDidTerminate`. **A plain
+`reload()` is the trap.** The document-start scripts are snapshots, so the scene is base64'd in as it
+was when they were built. Reloading over the scripts built at init mounts the board as it was at
+launch, and that page's first save overwrites every write since. `loadPage()` rebuilds both scripts
+from disk each time; a mutation that swaps it for `reload()` fails
+`WhiteboardHostRecoveryTests` with exactly that clobber. Only edits still inside the 800ms debounce
+are lost. Recovery is capped at three in a minute, so a scene that kills the renderer cannot reload
+forever. The same guard pins the main frame to `whiteboard.html` by scheme, host *and* path,
+because every page of the bundle shares `atelier-resource://monaco/`, and `location.href` to
+`index.html` used to swap the board for the code editor.
+
+**Quitting flushes every board first.** The page saves a user's edits on an 800ms debounce, and
+nothing used to flush it on quit, so the last stroke before ⌘Q never reached disk.
+`applicationShouldTerminate` now answers `.terminateLater` whenever a board exists. It replies once
+`Host.flush(_:)` has called each page's `__whiteboardFlush`, which posts the scene synchronously
+before its call returns. The wait is bounded by `Host.flushTimeout` (1s) in total **by racing a
+sleep, not by cancelling**: a page call cannot be cancelled, so cancelling would still wait out a
+wedged page. **The boards flush concurrently.** They used to flush in turn under that one deadline,
+so a wedged board spent all of it and every board after it lost its last edits too; now a board
+that misses the deadline costs only itself. The render is deliberately not awaited. With no board open,
+quit is `.terminateNow` exactly as before. The flush also saves a scene that differs from the last
+save even with no timer pending, which covers the occluded-window case where onChange never fired.
 
 **Building the host and opening the tab are two acts, and the order between them is
 load-bearing.** The host is built before the write, because the offscreen page is what applies it;
@@ -277,8 +316,26 @@ from it stays in Swift. Two reasons, and only the first is obvious:
 2. **The `await` window.** A page-side placement computes across the same gap the mermaid arm
    already documents as its one real hazard: `__whiteboardApply` snapshots the scene at the top, and
    the mermaid arm's `await` lets a user stroke, a capture or another agent's write land in between
-   and be replaced wholesale by that stale snapshot. Swift placing from a `Live` snapshot taken at
-   write time has no such window.
+   and be replaced wholesale by that stale snapshot. Swift placing from a `Live` snapshot cannot
+   *lose* anything that way, because the page merges onto the scene it holds at apply time. **But it
+   has a window of its own, and this paragraph used to say it had none.** `liveState`, `measure` and
+   `apply` are three awaits, and two writes interleaving across them both read the same `nextY`.
+   Measured: two concurrent unplaced adds came back with identical rects, which breaks the layout
+   tool's collision-free claim between calls. `Host.beginWrite`/`endWrite` is a per-board FIFO gate
+   that every `WorkspaceActions` whiteboard write and `captureToBoard` hold from their first read to
+   their apply (`whiteboard_delete` reads nothing first, and holds it across its apply alone). The
+   caller owns both ends, with `defer` releasing, because a lock taken in `liveState` and released
+   in `apply` would leak on a plan that throws in between. It serializes Atelier's writes, not the
+   user: a stroke landing inside the window can still be overlapped, but it is never lost. Pinned by
+   `WhiteboardConcurrentWriteTests`. **The gate is bounded at both ends, because a page call that
+   never settles while the page lives releases nothing.** Unbounded, one hung write left every later
+   write to that board queued for the session, silently — and queued writers each waiting out
+   readiness in turn crossed the tools' 15s deadline, which tells the agent "do not retry" about a
+   write that never reached the page. So a waiter gives up after `writeWaitTimeout` (4s, which with
+   the 10s readiness wait stays inside 15s) with the retryable `.notReady`, and a holder loses the
+   gate after `writeLease` (15s, when its caller has already been answered). `beginWrite` returns a
+   ticket so a holder returning after its lease cannot release whoever took over. Pinned by the two
+   gate tests in `WhiteboardHostRecoveryTests`, each of which a mutation of its half fails.
 
 **Mermaid is the exception, and it is narrow.** Placement lives in the page there because Swift
 cannot even *validate* a mermaid definition — only `parseMermaidToExcalidraw` can say whether it

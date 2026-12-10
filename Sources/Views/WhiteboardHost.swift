@@ -50,6 +50,8 @@ extension Whiteboard {
         private(set) var webView: WKWebView!
         private let offscreenWindow: NSWindow
         private let bridge: Bridge
+        /// Held strongly: `WKWebView.navigationDelegate` is weak.
+        private let navigation: NavigationGuard
         private let workstreamID: UUID
         /// Whether a capture overlay is already up.
         ///
@@ -106,11 +108,7 @@ extension Whiteboard {
 
             bridge = Bridge(workstreamID: workstreamID)
             config.userContentController.add(bridge, name: Bridge.name)
-
-            if let script = Self.initialSceneScript(for: workstreamID) {
-                config.userContentController.addUserScript(script)
-            }
-            config.userContentController.addUserScript(Self.assetManifestScript(for: workstreamID))
+            navigation = NavigationGuard()
 
             let wv = WKWebView(
                 frame: NSRect(origin: .zero, size: Self.parkedSize),
@@ -120,11 +118,59 @@ extension Whiteboard {
                 wv.isInspectable = true
             #endif
             webView = wv
+            wv.navigationDelegate = navigation
+            navigation.onTerminate = { [weak self] in self?.recoverFromTermination() }
             park()
+            loadPage()
+        }
 
-            if let url = URL(string: "atelier-resource://monaco/whiteboard.html") {
-                wv.load(URLRequest(url: url))
+        /// The one document this webview may show in its main frame.
+        static let pageURL = URL(string: "atelier-resource://monaco/whiteboard.html")!
+
+        /// Loads the page with document-start scripts built from disk **now**.
+        ///
+        /// Init and a crash recovery both come through here, and the second is
+        /// why this is a function. Each script is a snapshot: the scene is
+        /// base64'd into it as it was when it was built. A reload over the
+        /// scripts built at init would mount the board as it was at *launch* —
+        /// and the first save of that stale page would overwrite every write
+        /// since. So the old scripts are removed and rebuilt from
+        /// `board.excalidraw`, which the page saved on every change.
+        private func loadPage() {
+            let scripts = webView.configuration.userContentController
+            scripts.removeAllUserScripts()
+            if let script = Self.initialSceneScript(for: workstreamID) {
+                scripts.addUserScript(script)
             }
+            scripts.addUserScript(Self.assetManifestScript(for: workstreamID))
+            webView.load(URLRequest(url: Self.pageURL))
+        }
+
+        /// Recent WebContent terminations, to stop a reload loop.
+        private var terminations: [Date] = []
+        private static let maxRecoveries = 3
+        private static let recoveryWindow: TimeInterval = 60
+
+        /// The WebContent process died (a crash, or memory pressure killing it).
+        ///
+        /// Without this the page is simply gone: `whiteboardReady` never
+        /// answers, so every write waits out `readyTimeout` and says `.notReady`
+        /// for the rest of the session, while the tab shows nothing. Any edit
+        /// still inside the page's 800ms save debounce died with the process;
+        /// everything older is on disk and comes back.
+        ///
+        /// **Capped**, because a scene that itself kills the renderer would
+        /// otherwise reload forever. Past the cap it stays down, which is the
+        /// state it was in before this existed, and says so in the log.
+        private func recoverFromTermination() {
+            let now = Date()
+            terminations = terminations.filter { now.timeIntervalSince($0) < Self.recoveryWindow } + [now]
+            guard terminations.count <= Self.maxRecoveries else {
+                logger.error("Whiteboard page terminated \(self.terminations.count) times in a minute; not reloading it again")
+                return
+            }
+            logger.error("Whiteboard page terminated; reloading it from the scene on disk")
+            loadPage()
         }
 
         /// Hands the saved scene to the page before it mounts.
@@ -341,6 +387,183 @@ extension Whiteboard {
             static func diagnostic(for error: Error) -> String {
                 (error as? WriteFailure)?.diagnostic ?? error.localizedDescription
             }
+        }
+
+        /// The write between its first read of the page and its apply, if any.
+        private var writeHolder: UUID?
+        private var writeWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+        /// Ends `writeHolder`'s claim when it outlives `writeLease`.
+        private var leaseExpiry: Task<Void, Never>?
+
+        /// How long a write waits for the one ahead of it before answering
+        /// `.notReady`. With `readyTimeout` after it, still inside the tools'
+        /// 15s reply deadline — past which the agent is told the outcome is
+        /// unknown and not to retry, for a write that never reached the page.
+        var writeWaitTimeout: TimeInterval = 4
+        /// How long one write may hold the gate. By then its caller has been
+        /// answered (`outcomeUnknown`), so the gate passes on rather than
+        /// waiting for a page call that may never settle.
+        var writeLease: TimeInterval = IPC.ToolSpec.Deadline.immediate
+
+        /// Proof of holding the write gate, handed back to `endWrite`.
+        struct WriteTicket {
+            fileprivate let id: UUID
+        }
+
+        /// Starts one write — read, plan, apply — with no other write between.
+        ///
+        /// **A write is three awaits, and placement is decided across them.**
+        /// `liveState` reads `nextY`, `measure` sizes the labels, `apply` posts
+        /// the op. Two writes interleaving there both read the same `nextY` and
+        /// draw on top of each other: measured, two concurrent unplaced adds
+        /// came back with identical rects. Every coordinate reads exactly as
+        /// placed, so the digest is right and only the picture is wrong.
+        ///
+        /// The gate is Atelier's writes against each other — agent writes and
+        /// the capture button. A user stroke can still land inside the window;
+        /// that is not a lost edit (the page merges onto the scene it holds at
+        /// apply time), only a placement that may overlap what the user just
+        /// drew.
+        ///
+        /// FIFO with hand-off on release. **The caller owns both ends:**
+        /// `let ticket = try await beginWrite()` and then, on the next line,
+        /// `defer { endWrite(ticket) }`, so a throw anywhere in between still
+        /// releases. That is why it is not taken inside `liveState` and released
+        /// inside `apply`: a plan that throws between those two would hold it
+        /// forever. Release is synchronous precisely so it can sit in a `defer`.
+        /// `serialized` is the closure form, for a caller already inside this
+        /// type.
+        ///
+        /// **Bounded at both ends.** A page call that never settles while the
+        /// page stays alive releases nothing, and an unbounded gate turned that
+        /// one hung write into every later write to this board hanging, silently,
+        /// for the session. So a waiter gives up after `writeWaitTimeout` with
+        /// `.notReady` — nothing has been posted, so a retry is safe — and a
+        /// holder loses the gate after `writeLease`. The ticket is what keeps a
+        /// holder that returns after its lease from releasing whoever took over.
+        func beginWrite() async throws -> WriteTicket {
+            let id = UUID()
+            if writeHolder != nil {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    writeWaiters.append((id, continuation))
+                    let wait = writeWaitTimeout
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                        self?.abandonWait(id)
+                    }
+                }
+                // `handOff` made this one the holder before resuming it.
+            } else {
+                writeHolder = id
+            }
+            armLease(for: id)
+            return WriteTicket(id: id)
+        }
+
+        /// Ends the write `beginWrite` started, handing the gate to the next
+        /// writer in line. A ticket whose lease already ran out does nothing.
+        func endWrite(_ ticket: WriteTicket) {
+            guard writeHolder == ticket.id else { return }
+            handOff()
+        }
+
+        func serialized<T>(_ body: () async throws -> T) async throws -> T {
+            let ticket = try await beginWrite()
+            defer { endWrite(ticket) }
+            return try await body()
+        }
+
+        private func handOff() {
+            leaseExpiry?.cancel()
+            leaseExpiry = nil
+            if writeWaiters.isEmpty {
+                writeHolder = nil
+            } else {
+                let next = writeWaiters.removeFirst()
+                writeHolder = next.id
+                next.continuation.resume()
+            }
+        }
+
+        private func abandonWait(_ id: UUID) {
+            guard let index = writeWaiters.firstIndex(where: { $0.id == id }) else { return }
+            let waiter = writeWaiters.remove(at: index)
+            waiter.continuation.resume(throwing: WriteFailure.notReady("another write to this board did not finish in time"))
+        }
+
+        private func armLease(for id: UUID) {
+            let lease = writeLease
+            leaseExpiry = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(lease * 1_000_000_000))
+                guard !Task.isCancelled, let self, writeHolder == id else { return }
+                logger.error("A whiteboard write held the board past its \(lease, privacy: .public)s lease; passing it on")
+                handOff()
+            }
+        }
+
+        /// How long quitting waits, in total, for every board to hand over its
+        /// pending save.
+        static let flushTimeout: TimeInterval = 1
+
+        /// Flushes every board in `hosts`, for quit.
+        ///
+        /// **Bounded by `timeout` in total**, by racing the flushes
+        /// against a sleep rather than by cancelling them: a page call is not
+        /// cancellable, so cancelling would still wait for a wedged page, and
+        /// quitting must never hang on a board. A board that misses the
+        /// deadline loses its last 800ms, which is what every board lost before
+        /// this existed — and only that board, because they flush concurrently.
+        static func flush(_ hosts: [Host], within timeout: TimeInterval = flushTimeout) async {
+            guard !hosts.isEmpty else { return }
+            let race = FlushRace(pending: hosts.count)
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                race.continuation = continuation
+                // All at once, not in turn: in turn, a wedged board spent the
+                // whole deadline and every board queued after it lost its edits.
+                for host in hosts {
+                    Task { @MainActor in
+                        await host.flush()
+                        race.flushed()
+                    }
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                    race.finish()
+                }
+            }
+        }
+
+        /// Resumes once: when every board has flushed, or at the deadline.
+        private final class FlushRace {
+            var continuation: CheckedContinuation<Void, Never>?
+            private var pending: Int
+            init(pending: Int) {
+                self.pending = pending
+            }
+
+            func flushed() {
+                pending -= 1
+                if pending == 0 {
+                    finish()
+                }
+            }
+
+            func finish() {
+                continuation?.resume()
+                continuation = nil
+            }
+        }
+
+        /// Saves now whatever the page's 800ms debounce is still holding.
+        ///
+        /// Called on quit. The page saves a user's edits on a debounce, so
+        /// without this the last ~800ms of drawing never reached disk. Never
+        /// throws and never waits for readiness: a page that is not mounted
+        /// has nothing pending, and quitting must not stall on a board. The
+        /// page's `save` message is posted before the call's reply, over the
+        /// same connection, so once this returns the bridge has the scene.
+        func flush() async {
+            _ = try? await callJS("return JSON.stringify(window.__whiteboardFlush ? window.__whiteboardFlush() : false)")
         }
 
         /// Blocks until the page reports itself mounted, or gives up.
@@ -720,6 +943,19 @@ extension Whiteboard {
             // reasoning the `writeAsset` comment gives: the name is
             // content-addressed, so the next capture of the same region reuses
             // this file rather than writing a second one.
+            // Inside the write gate, so a capture and an agent write cannot
+            // both place at the same `nextY` — see `serialized`. The overlay
+            // above is deliberately outside it: a user choosing a region must
+            // not hold up every agent write to this board.
+            do {
+                return try await serialized { await placeCapture(fileID: fileID, size: size) }
+            } catch {
+                logger.error("Could not place the capture: \(WriteFailure.diagnostic(for: error), privacy: .public)")
+                return false
+            }
+        }
+
+        private func placeCapture(fileID: String, size: (width: Double, height: Double)) async -> Bool {
             let layout: Write.Layout
             do {
                 layout = try await liveState().layout
@@ -760,12 +996,53 @@ extension Whiteboard {
         /// workstream id, and a save arriving after the board's directory has
         /// been swept would recreate it.
         func teardown() {
+            // A process that dies during teardown must not bring the page back.
+            navigation.onTerminate = nil
             webView.configuration.userContentController
                 .removeScriptMessageHandler(forName: Bridge.name)
             webView.stopLoading()
             webView.removeFromSuperview()
             offscreenWindow.contentView?.subviews.forEach { $0.removeFromSuperview() }
             offscreenWindow.close()
+        }
+    }
+
+    /// Keeps the board's main frame on the board, and notices when the page dies.
+    ///
+    /// **Main frame only, and same scheme is not enough.** Every page of the
+    /// editor bundle is served on `atelier-resource://monaco/`, so a check on
+    /// the scheme would let `location.href = '…/index.html'` swap the board for
+    /// the code editor — a page with no `__whiteboardApply`, whose arrival the
+    /// write path could only read as a page that never finished loading. The
+    /// comparison ignores a fragment and a query; neither changes the document.
+    /// Subframes are left alone: they cannot replace the board, and Excalidraw
+    /// embeds put their content in one.
+    @MainActor
+    final class NavigationGuard: NSObject, WKNavigationDelegate {
+        var onTerminate: (() -> Void)?
+
+        static func allowsMainFrame(_ url: URL?) -> Bool {
+            guard let url else { return false }
+            let page = Host.pageURL
+            return url.scheme == page.scheme && url.host == page.host && url.path == page.path
+        }
+
+        func webView(
+            _: WKWebView,
+            decidePolicyFor action: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            let isMainFrame = action.targetFrame?.isMainFrame ?? true
+            guard !isMainFrame || Self.allowsMainFrame(action.request.url) else {
+                logger.warning("Refused whiteboard navigation to \(action.request.url?.absoluteString ?? "nil", privacy: .public)")
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webViewWebContentProcessDidTerminate(_: WKWebView) {
+            onTerminate?()
         }
     }
 

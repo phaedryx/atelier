@@ -2070,6 +2070,119 @@ check(
 )
 
 // ---------------------------------------------------------------------------
+section("14. A bound arrow is not moved by `at`, and a deleted arrow leaves no binding behind")
+// Two more of the silent shape. `at` on a bound arrow used to move its x/y and
+// nothing else: `reflowArrowsTouching` redraws arrows bound TO what moved, never
+// the moved arrow itself, so the digest went on reporting `m1 → m2` while the
+// picture drew the arrow somewhere else. And deleting an arrow cleared nothing on
+// the boxes it joined, which kept its id in their `boundElements`.
+
+_ = host.apply([
+    "kind": "add",
+    "elements": [
+        box("h-m1", "Left", x: 100, y: 8000),
+        box("h-m2", "Right", x: 600, y: 8000),
+    ],
+])
+_ = host.apply(["kind": "add", "elements": [arrow("h-mx", from: "h-m1", to: "h-m2")]])
+scene = files.elements()
+let boundArrowBefore = (x: number(scene["h-mx"]?["x"]), y: number(scene["h-mx"]?["y"]))
+check(
+    "the arrow under test is on the board and bound at both ends",
+    scene["h-mx"] != nil
+        && binding(scene["h-mx"], "startBinding") == "h-m1"
+        && binding(scene["h-mx"], "endBinding") == "h-m2"
+)
+
+let movedArrowAnswer = host.apply(["kind": "update", "id": "h-mx", "x": 2000, "y": 9500])
+scene = files.elements()
+check(
+    "`at` on a bound arrow is refused",
+    movedArrowAnswer["ok"] as? Bool == false,
+    "\(movedArrowAnswer)"
+)
+check(
+    "and the refusal names the route that works — delete it and add a new one",
+    (movedArrowAnswer["reason"] as? String)?.contains("whiteboard_delete") == true
+        && (movedArrowAnswer["reason"] as? String)?.contains("whiteboard_add") == true,
+    "\(movedArrowAnswer["reason"] ?? "no reason")"
+)
+check(
+    "and the arrow is exactly where its endpoints put it",
+    number(scene["h-mx"]?["x"]) == boundArrowBefore.x
+        && number(scene["h-mx"]?["y"]) == boundArrowBefore.y,
+    "before=(\(boundArrowBefore.x), \(boundArrowBefore.y)) "
+        + "after=(\(number(scene["h-mx"]?["x"])), \(number(scene["h-mx"]?["y"])))"
+)
+
+/// The control: only POSITION is refused. A recolour moves nothing and must land.
+let recolourAnswer = host.apply(["kind": "update", "id": "h-mx", "strokeColor": "#e03131"])
+scene = files.elements()
+check(
+    "a bound arrow can still be recoloured",
+    recolourAnswer["ok"] as? Bool == true && scene["h-mx"]?["strokeColor"] as? String == "#e03131",
+    "\(recolourAnswer) stroke=\(scene["h-mx"]?["strokeColor"] ?? "nil")"
+)
+
+func boundIDs(_ element: [String: Any]?) -> [String] {
+    (element?["boundElements"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+}
+
+check(
+    "before the delete, both boxes list the arrow — or the check below proves nothing",
+    boundIDs(scene["h-m1"]).contains("h-mx") && boundIDs(scene["h-m2"]).contains("h-mx"),
+    "m1=\(boundIDs(scene["h-m1"])) m2=\(boundIDs(scene["h-m2"]))"
+)
+_ = host.apply(["kind": "delete", "ids": ["h-mx"]])
+scene = files.elements()
+check(
+    "deleting an arrow removes its id from the boxes it joined",
+    scene["h-mx"] == nil
+        && !boundIDs(scene["h-m1"]).contains("h-mx")
+        && !boundIDs(scene["h-m2"]).contains("h-mx"),
+    "m1=\(boundIDs(scene["h-m1"])) m2=\(boundIDs(scene["h-m2"]))"
+)
+check(
+    "and each box keeps its own label binding",
+    boundIDs(scene["h-m1"]).count == 1 && boundIDs(scene["h-m2"]).count == 1,
+    "m1=\(boundIDs(scene["h-m1"])) m2=\(boundIDs(scene["h-m2"]))"
+)
+
+// A HALF-bound arrow is refused too, but its refusal must not offer "move an
+// endpoint and the arrow follows": `reflowArrowsTouching` redraws only arrows
+// bound at both ends, so for this one that advice answers `ok` and leaves the
+// arrow pointing at nothing. Made the way a board really gets one — the box at
+// one end deleted, which unbinds that end.
+_ = host.apply([
+    "kind": "add",
+    "elements": [
+        box("h-n1", "Kept", x: 100, y: 8400),
+        box("h-n2", "Gone", x: 600, y: 8400),
+    ],
+])
+_ = host.apply(["kind": "add", "elements": [arrow("h-nx", from: "h-n1", to: "h-n2")]])
+_ = host.apply(["kind": "delete", "ids": ["h-n2"]])
+scene = files.elements()
+check(
+    "the half-bound arrow under test is bound at its start only",
+    binding(scene["h-nx"], "startBinding") == "h-n1" && binding(scene["h-nx"], "endBinding") == nil,
+    "start=\(binding(scene["h-nx"], "startBinding") ?? "nil") end=\(binding(scene["h-nx"], "endBinding") ?? "nil")"
+)
+let halfBoundAnswer = host.apply(["kind": "update", "id": "h-nx", "x": 2000, "y": 9500])
+let halfBoundReason = halfBoundAnswer["reason"] as? String ?? ""
+check(
+    "`at` on a half-bound arrow is refused",
+    halfBoundAnswer["ok"] as? Bool == false,
+    "\(halfBoundAnswer)"
+)
+check(
+    "and its refusal does not offer moving an endpoint, which would not move it",
+    !halfBoundReason.contains("arrow follows") && halfBoundReason.contains("whiteboard_delete")
+        && halfBoundReason.contains("whiteboard_add"),
+    halfBoundReason
+)
+
+// ---------------------------------------------------------------------------
 print("\n\(checksRun - failures.count)/\(checksRun) checks passed")
 if failures.isEmpty {
     print("PASS")

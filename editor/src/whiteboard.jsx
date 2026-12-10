@@ -305,6 +305,17 @@ const writtenAssets = new Set()
 
 const save = () => {
   if (!api) return
+  // Nothing is pending once a save runs, however it was reached. This is what
+  // lets `__whiteboardFlush` tell a pending save from a timer that already fired.
+  //
+  // **Cancelled, not only forgotten.** An onChange can arm the debounce between
+  // `saveNow()` clearing it and its `save()` running. Nulling the handle alone
+  // orphaned that timer — nothing could clear it any more — and it fired 800ms
+  // later as a second, redundant save of a scene this one already wrote. The
+  // harness's "an agent write costs exactly one save" caught it, about one run
+  // in two.
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = null
   const rev = ++revision
   // Whatever brought us here, this is now what is on disk. At a debounce fire
   // scheduleSave has already recorded it; this is for `saveNow()`, which is
@@ -359,6 +370,27 @@ const save = () => {
   // settling. Kept apart, the worst an export can do is leave the render stale —
   // which is a state the digest already reports in words.
   renderPng(rev)
+}
+
+// Saves now whatever the debounce is still holding. Called by Whiteboard.Host
+// when the app quits: without it the last 800ms of a user's drawing never
+// reached disk.
+//
+// Synchronous on purpose. `save()` posts the scene before it returns, and Swift
+// waits for this call's reply on the same connection, so the scene is already
+// with the bridge when the reply arrives. The render is NOT waited for. A
+// moment-old picture is a state the digest already reports, and quitting must
+// not wait on an export that has a documented way of never settling.
+//
+// Two triggers: a debounce still pending, or a scene that differs from the last
+// save because onChange never fired for it. The second is the case `saveNow`'s
+// comment worries about for an occluded window.
+window.__whiteboardFlush = () => {
+  if (!api) return false
+  if (!saveTimer && saveSignature() === savedSignature) return false
+  if (saveTimer) clearTimeout(saveTimer)
+  save()
+  return true
 }
 
 // The saved scene reaches Excalidraw as `initialData`, which is the prop it is
@@ -742,16 +774,30 @@ const reflowArrowsTouching = (elements, movedIDs) => {
 // the one thing this feature is organized around not doing. Clearing the
 // binding is also Excalidraw's own semantics: the arrow survives, unattached.
 // The digest then renders it as an unbound arrow, which is true.
+//
+// **And the other direction: a deleted ARROW is struck from the boxes it
+// joined.** A box lists every arrow bound to it in its own `boundElements`, so
+// deleting the arrow alone left its id there. Excalidraw's `restore` repairs
+// that on the next mount (measured, 0.18.1), so the stale entry lived only on
+// disk and in memory until a reload — nothing in Swift reads `boundElements` —
+// but board.excalidraw is the file every reader trusts, and "until the next
+// relaunch" is not a bound on how long it says something false.
 const unbindFrom = (elements, goneIDs) =>
   elements.map((el) => {
-    if (el.type !== 'arrow') return el
-    const lostStart = goneIDs.has(el.startBinding?.elementId)
-    const lostEnd = goneIDs.has(el.endBinding?.elementId)
-    if (!lostStart && !lostEnd) return el
+    const bound = el.boundElements || []
+    const keptBound = bound.filter((b) => !goneIDs.has(b?.id))
+    const lostStart = el.type === 'arrow' && goneIDs.has(el.startBinding?.elementId)
+    const lostEnd = el.type === 'arrow' && goneIDs.has(el.endBinding?.elementId)
+    if (!lostStart && !lostEnd && keptBound.length === bound.length) return el
     return {
       ...el,
-      startBinding: lostStart ? null : el.startBinding,
-      endBinding: lostEnd ? null : el.endBinding,
+      ...(el.type === 'arrow'
+        ? {
+            startBinding: lostStart ? null : el.startBinding,
+            endBinding: lostEnd ? null : el.endBinding,
+          }
+        : {}),
+      ...(el.boundElements ? { boundElements: keptBound } : {}),
       version: (el.version || 1) + 1,
       versionNonce: nonce(),
     }
@@ -988,6 +1034,44 @@ window.__whiteboardApply = async (op) => {
     if (op.kind === 'update') {
       const target = existing.find((el) => el.id === op.id)
       if (!target) return { ok: false, unknown: [op.id] }
+
+      // **A bound arrow's position belongs to its endpoints, so `at` is
+      // refused for one.** `edgePoints` decides where it is drawn, and
+      // `reflowArrowsTouching` re-runs that for arrows bound TO what moved —
+      // never for the moved arrow itself. So `at` used to move the arrow's x/y
+      // and nothing else: still bound, so the digest went on reporting
+      // `n1 → n2` while the picture drew it somewhere neither box is. Re-running
+      // edgePoints instead would put it straight back and answer `ok` for a
+      // move that did not happen — the same silent success in a different
+      // place. Either binding is enough: a half-bound arrow's bound end is
+      // still decided by its box. Refused whole, before anything is written.
+      //
+      // **The advice differs by how it is bound.** `reflowArrowsTouching`
+      // redraws only an arrow bound at BOTH ends to elements still on the
+      // board, so "move an endpoint and the arrow follows" is true only for
+      // that one. Offered for a half-bound arrow it answers `ok` and leaves the
+      // arrow pointing at nothing — the silent success this refusal exists to
+      // prevent, reached by following the refusal.
+      if (
+        target.type === 'arrow' &&
+        (op.x !== undefined || op.y !== undefined) &&
+        (target.startBinding || target.endBinding)
+      ) {
+        const onBoard = (binding) =>
+          !!binding && existing.some((el) => el.id === binding.elementId && !el.isDeleted)
+        const followsItsEnds = onBoard(target.startBinding) && onBoard(target.endBinding)
+        return {
+          ok: false,
+          reason: followsItsEnds
+            ? `"${op.id}" is an arrow bound to the elements it connects, so its position is ` +
+              'decided by them and `at` cannot move it. Move one of its endpoints instead and ' +
+              'the arrow follows, or whiteboard_delete it and whiteboard_add a new arrow with ' +
+              'different `from` and `to`.'
+            : `"${op.id}" is an arrow bound at one end, so that end's position is decided by the ` +
+              'element it is bound to and `at` cannot move it. Moving that element does not move ' +
+              'this arrow either; whiteboard_delete it and whiteboard_add a new arrow instead.',
+        }
+      }
 
       // Resolved BEFORE anything is written, and a miss refuses the WHOLE op.
       //

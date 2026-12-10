@@ -166,11 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
         let confirmQuit = UserDefaults.standard.object(forKey: "atelier.confirmQuit") as? Bool ?? true
-        guard confirmQuit else { return .terminateNow }
+        guard confirmQuit else { return flushBoardsThenTerminate() }
         let projects = ProjectStore.load()
         let hasWorkstreams = projects.contains { !$0.workstreams.isEmpty }
-        guard hasWorkstreams else { return .terminateNow }
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return .terminateNow }
+        guard hasWorkstreams else { return flushBoardsThenTerminate() }
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return flushBoardsThenTerminate() }
 
         let alert = NSAlert()
         alert.messageText = NSLocalizedString("Quit Atelier?", comment: "")
@@ -180,7 +180,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
 
         alert.beginSheetModal(for: window) { response in
-            NSApp.reply(toApplicationShouldTerminate: response == .alertFirstButtonReturn)
+            guard response == .alertFirstButtonReturn else {
+                NSApp.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            Task { @MainActor in
+                await WorkspaceActions.shared.surfaceCache?.flushWhiteboards()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
+    }
+
+    /// Quits once every whiteboard has saved what its debounce was holding.
+    ///
+    /// A board saves a user's edits 800ms after they stop, so a quit inside
+    /// that window lost them. The flush is bounded (`Whiteboard.Host.flushTimeout`),
+    /// so a wedged page delays quitting by at most that and never blocks it.
+    /// With no board open there is nothing to wait for, and the reply stays
+    /// `.terminateNow`, exactly as before.
+    private func flushBoardsThenTerminate() -> NSApplication.TerminateReply {
+        guard let cache = WorkspaceActions.shared.surfaceCache, cache.hasWhiteboardHosts else {
+            return .terminateNow
+        }
+        Task { @MainActor in
+            await cache.flushWhiteboards()
+            NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
