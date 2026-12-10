@@ -1643,13 +1643,23 @@ extension Git {
         /// branches. Asking about remotes rather than an upstream covers both a
         /// tracked branch (its upstream is one of those refs) and an untracked one.
         ///
-        /// A repository with no remote at all has no remote-tracking refs, so
-        /// `--not --remotes` excludes nothing and any commit counts as unpushed.
-        /// That is deliberate: with nowhere to push, nothing a purge deletes can
-        /// be recovered, so this is the configuration where the warning matters
-        /// most. It deliberately does not compare against the base branch instead
-        /// — that would add a third `defaultBranch` comparison site to the
-        /// all-or-none rule in `docs/agents/worktrees.md`.
+        /// **And not on any other local branch.** A repository with no remote has
+        /// no remote-tracking refs, so `--not --remotes` alone counted every
+        /// commit, and an untouched workstream there — cut from a local `main` —
+        /// still said "Purge Anyway". What purge destroys is this one branch ref;
+        /// a commit another local branch also holds survives it. So the question
+        /// is "what does only this branch hold", which is the same answer for a
+        /// pushed branch and the right one without a remote. The current branch
+        /// is excluded from `--branches` by name, or it would hold its own
+        /// commits; a detached HEAD has no name and excludes nothing.
+        ///
+        /// Still `true` for a repository's only branch with no remote — nothing
+        /// else holds those commits. It deliberately does not compare against the
+        /// base branch — that would add a third `defaultBranch` comparison site to
+        /// the all-or-none rule in `docs/agents/worktrees.md`. The tab bar's Push
+        /// action reads this too, and is offered only when a remote exists; a
+        /// branch whose commits sit unpushed on *another* local branch is not
+        /// offered Push, which is the rare case this costs.
         ///
         /// Mirrors `hasUncommittedChanges` above: `purgeWarning` gates the same
         /// last-warning-before-`--force` on this, so a probe that could not look
@@ -1658,7 +1668,16 @@ extension Git {
         /// exit non-zero, and all report `nil` — the same fail-closed trade the rest
         /// of the purge guard makes.
         static func hasUnpushedCommits(at path: String) -> Bool? {
-            guard let output = run(args: ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"], in: path) else {
+            // `symbolic-ref` exits non-zero on a detached HEAD, which is not a
+            // failure here: there is no branch name to exclude.
+            let branch = run(args: ["symbolic-ref", "-q", "--short", "HEAD"], in: path)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // `--exclude` binds to the `--branches` right after it, and only to it.
+            let otherBranches = (branch.map { ["--exclude=\($0)"] } ?? []) + ["--branches"]
+            guard let output = run(
+                args: ["rev-list", "-n", "1", "HEAD", "--not", "--remotes"] + otherBranches,
+                in: path
+            ) else {
                 return nil
             }
             return !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

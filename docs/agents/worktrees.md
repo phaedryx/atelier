@@ -186,10 +186,13 @@ that guards a purge may ask about `@{upstream}`. `hasUnpushedCommits` asks `rev-
 --remotes` — commits no remote-tracking ref reaches — which answers the same for a tracked and an
 untracked branch. It used to read `@{upstream}..HEAD` and, on the failure every such branch
 produces, fall back to "is there any commit at all", which the base commit always satisfied: every
-untouched workstream warned "Purge Anyway" and the tab bar offered Push on an empty branch. A
-repository with **no remote at all** still reports every commit unpushed — there is nowhere a
-purged branch could be recovered from — and it is deliberately not compared against the base
-branch, which would make it a third site under the all-or-none rule below.
+untouched workstream warned "Purge Anyway" and the tab bar offered Push on an empty branch. It
+also excludes every **other local branch** (`--exclude=<current> --branches`): without a remote
+there are no remote-tracking refs, so remotes alone counted the base commits too, and what a purge
+destroys is one branch ref — a commit another branch holds survives it. The answer is therefore
+"what only this branch holds". A repository's only branch, with no remote, still reports its
+commits; and it is deliberately not compared against the base branch, which would make it a third
+site under the all-or-none rule below.
 `Tests/WorktreeBaseBranchTests.swift` pins this against real `createWorktree` output; a clone,
 which has an upstream, is the one shape `createWorktree` never produces.
 

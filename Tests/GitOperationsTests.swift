@@ -865,6 +865,31 @@ final class GitOperationsTests: XCTestCase {
         XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: repoDir.path), true)
     }
 
+    /// With no remote, a branch cut from another local branch holds nothing a
+    /// purge would lose until it gets a commit of its own: the commits under it
+    /// are still on the branch it was cut from. Asking only about remotes
+    /// reported every one of them as unpushed, so an untouched workstream in a
+    /// repository with no remote-tracking refs always said "Purge Anyway".
+    ///
+    /// The commit afterwards is what proves the current branch is excluded from
+    /// `--branches`: if it were not, its own commit would be "on a branch" and
+    /// this would answer false.
+    func testHasUnpushedCommitsCountsOnlyWhatNoOtherBranchHolds() throws {
+        let repoDir = tempDir.appendingPathComponent("unpushed-local-base")
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        XCTAssertTrue(git(["init", "-b", "main"], in: repoDir))
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "init"], in: repoDir))
+        let worktree = tempDir.appendingPathComponent("unpushed-local-feature")
+        XCTAssertTrue(git(["worktree", "add", "-q", "-b", "feature", worktree.path], in: repoDir))
+
+        XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: worktree.path), false)
+
+        XCTAssertTrue(git(["-c", "user.email=test@test.com", "-c", "user.name=Test",
+                           "commit", "--allow-empty", "-m", "mine"], in: worktree))
+        XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: worktree.path), true)
+    }
+
     /// The ordinary "nothing to push" case: a branch that is up to date with its
     /// upstream.
     func testHasUnpushedCommitsWithAnUpToDateUpstreamReportsFalse() throws {

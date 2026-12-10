@@ -125,6 +125,24 @@ final class WorktreeBaseBranchTests: XCTestCase {
         )
     }
 
+    /// A container with no remote has no `refs/remotes/*` at all, so "not on a
+    /// remote" was every commit, and an untouched workstream there always said
+    /// "Purge Anyway". The base the worktree was cut from is still a local
+    /// branch, which is what makes it safe to purge.
+    func testUntouchedWorktreeBranchHasNothingUnpushedWithoutARemote() throws {
+        let origin = try makeOrigin(named: "origin-repo")
+        let container = try makeContainerClone(of: origin, named: "solo")
+        XCTAssertTrue(git(["remote", "remove", "origin"], in: container))
+
+        let created = try XCTUnwrap(Git.Operations.createWorktree(
+            projectPath: container.path,
+            projectName: "solo",
+            workstreamName: "untouched-work"
+        ))
+
+        XCTAssertEqual(Git.Operations.hasUnpushedCommits(at: created), false)
+    }
+
     // MARK: - Fixtures
 
     private func makeOrigin(named name: String) throws -> URL {
