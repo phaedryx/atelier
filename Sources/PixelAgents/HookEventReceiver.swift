@@ -171,8 +171,13 @@ final class HookEventReceiver: @unchecked Sendable {
     /// at an `atelier-hook` bundled before the token, which sends none. With
     /// this on, an older script talking to a newer app is refused — silently,
     /// since hooks fail silent by design — and every Claude session on the
-    /// machine goes dark until both builds are current. A token that is
-    /// present and wrong is refused either way.
+    /// machine goes dark until both builds are current.
+    ///
+    /// While off, a *wrong* token is taken too. The port and the token are two
+    /// files, so a hook running while another build launches can pair the old
+    /// port with the new token; refusing it lost that event and protected
+    /// nothing an omitted header did not already get past. Publish both in one
+    /// file before turning this on.
     static let requiresToken = false
 
     static func makeToken() -> String {
@@ -189,7 +194,8 @@ final class HookEventReceiver: @unchecked Sendable {
     /// whose token is `expected`. Static, so the rule is testable without the
     /// published file, which the suite must never write.
     static func authorizes(presented: String?, expected: String, required: Bool) -> Bool {
-        guard let presented else { return !required }
+        guard required else { return true }
+        guard let presented else { return false }
         // Constant-time over equal lengths: the comparison must not say how
         // much of a guess was right.
         let lhs = Array(presented.utf8)

@@ -814,13 +814,16 @@ final class HookEventReceiverTests: XCTestCase {
         )
     }
 
-    /// A request presenting a token that is not this launch's comes from
-    /// something that guessed or kept an old one, never from our script.
-    func test_aRequestWithTheWrongToken_isRefused() throws {
-        try postExpectingNothing(
+    /// The port and the token are two files, so a hook that runs while
+    /// another build is launching can pair the old port with the new token.
+    /// While a missing token is taken anyway, refusing a wrong one buys no
+    /// protection and loses that event, so it is taken too.
+    func test_aRequestWithAnotherLaunchsToken_isTakenWhileTokensAreOptional() throws {
+        let events = try post(
             hookEnvelope(["hook_event_name": "Stop"]),
-            headers: ["X-Atelier-Hook-Token": "not-the-token"]
+            headers: ["X-Atelier-Hook-Token": "another-launchs-token"]
         )
+        XCTAssertEqual(events.map(\.type), [.agentIdle])
     }
 
     func test_aRequestWithThisLaunchsToken_isTaken() throws {
@@ -831,12 +834,13 @@ final class HookEventReceiverTests: XCTestCase {
     /// Whether a request without a token is taken is a policy switch:
     /// `atelier-hook` scripts bundled before the token send none, and the
     /// settings.json entry can still point at one.
-    func test_aMissingToken_isTakenOnlyWhileTokensAreOptional() {
+    func test_aMissingOrWrongToken_isTakenOnlyWhileTokensAreOptional() {
         XCTAssertTrue(HookEventReceiver.authorizes(presented: nil, expected: "t", required: false))
         XCTAssertFalse(HookEventReceiver.authorizes(presented: nil, expected: "t", required: true))
         XCTAssertTrue(HookEventReceiver.authorizes(presented: "t", expected: "t", required: true))
-        XCTAssertFalse(HookEventReceiver.authorizes(presented: "u", expected: "t", required: false))
-        XCTAssertFalse(HookEventReceiver.authorizes(presented: "", expected: "t", required: false))
+        XCTAssertTrue(HookEventReceiver.authorizes(presented: "u", expected: "t", required: false))
+        XCTAssertFalse(HookEventReceiver.authorizes(presented: "u", expected: "t", required: true))
+        XCTAssertFalse(HookEventReceiver.authorizes(presented: "", expected: "t", required: true))
     }
 
     func test_theToken_isLongAndDiffersPerReceiver() {

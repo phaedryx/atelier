@@ -201,18 +201,20 @@ does nothing about another *local process*, which can omit the header.
 
 **The token answers the local process, and is not yet required.** Each launch makes a 32-byte
 secret (`HookEventReceiver.token`), publishes it in `hook-token` beside the port file (mode
-0600, renamed in, written *before* the port so a script never pairs a new port with an old
-token, removed *after* it), and `atelier-hook` and `atelier-statusline` both send it as
+0600, renamed in, written *before* the port and removed *after* it), and `atelier-hook` and `atelier-statusline` both send it as
 `X-Atelier-Hook-Token` when the file exists. The check covers every route, `/statusline`
 included, so a script that posts here and does not send it is cut off the moment the
 requirement goes on. **It is in its own file because every older script reads `hook-port` whole as a
-number** — a second line there would break its URL. A token that is present and wrong is
-refused. A *missing* one is still taken (`requiresToken`, off): `~/.claude/settings.json` can
-point at a script bundled before the token, and with the requirement on, an older script
-talking to a newer app is refused silently and every Claude session on the machine goes dark
-until both builds are current. Turning it on is a one-line change once no older script can be
-registered; until then the token only stops a process that presents a wrong one, and **any
-local process can still forge state by omitting the header**.
+number** — a second line there would break its URL. A *missing* or *wrong* token is
+still taken (`requiresToken`, off). Missing, because `~/.claude/settings.json` can point at a
+script bundled before the token, and with the requirement on, an older script talking to a newer
+app is refused silently and every Claude session on the machine goes dark until both builds are
+current. Wrong, because the port and the token are two files: a hook that runs while another
+build is launching can read the old port and the new token, and refusing it lost that event while
+protecting nothing an omitted header did not already get past. So today **any local process can
+still forge state**, and the token is groundwork. Before the requirement goes on, the port and
+token must be published together in one renamed file (beside `hook-port`, which older scripts
+still read whole as a number), or that race starts dropping real events.
 
 ### System prompts
 
