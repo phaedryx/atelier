@@ -1436,9 +1436,9 @@ extension Git {
         ///   `<common-dir>/worktrees/` is what a forgotten worktree looks like;
         ///   anything else with a `.git` is refused.
         ///
-        /// A directory with **no** `.git` at all is still removed. That is what an
-        /// interrupted removal leaves, it is the case `purgeOrphanWorktree`'s
-        /// tests pin, and the caller's guards above (project directory,
+        /// A directory with **no** `.git` at all is still removed, registered or
+        /// not. That is what an interrupted removal leaves, it is the case
+        /// `purgeOrphanWorktree`'s tests pin, and the caller's guards above (project directory,
         /// containment, protected branch, bare repository) have already run.
         /// Anything this cannot establish — `worktree list` or the common dir not
         /// answering — refuses: the fallback is a `removeItem`.
@@ -1452,6 +1452,15 @@ extension Git {
             let fm = FileManager.default
             guard fm.fileExists(atPath: worktreePath) else { return nil }
 
+            // First, and ahead of the registration check: `git worktree remove`
+            // deletes the work tree before its admin entry, so an interrupted
+            // removal leaves a directory with no `.git` that `worktree list`
+            // still names — and that git then refuses every time ("'.git' does
+            // not exist"). Asking registration first stranded it for good.
+            let dotGit = URL(fileURLWithPath: worktreePath).appendingPathComponent(".git")
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: dotGit.path, isDirectory: &isDirectory) else { return nil }
+
             guard let registrations = registeredWorktrees(at: projectPath) else { return gitFailure }
             if registrations.contains(where: { $0.path.canonicalPath == resolvedWorktree }) {
                 logger.error(
@@ -1459,10 +1468,6 @@ extension Git {
                 )
                 return gitFailure
             }
-
-            let dotGit = URL(fileURLWithPath: worktreePath).appendingPathComponent(".git")
-            var isDirectory: ObjCBool = false
-            guard fm.fileExists(atPath: dotGit.path, isDirectory: &isDirectory) else { return nil }
 
             let foreign = Git.Failure.refusing(command, String(
                 format: NSLocalizedString("Refusing to remove %@: it is not a worktree of this repository.", comment: "removeWorktree refusal"),

@@ -2204,6 +2204,28 @@ final class GitOperationsTests: XCTestCase {
         XCTAssertNil(outcome.gitFailure)
     }
 
+    /// What an interrupted removal leaves: `git worktree remove` deletes the
+    /// work tree before its admin entry, so the directory has lost its `.git`
+    /// while `worktree list` still names it. git refuses it every time
+    /// ("'.git' does not exist"), so the fallback is the only way it goes.
+    func testRemoveWorktreeDeletesAHalfRemovedWorktreeGitStillLists() throws {
+        let container = try makeBareContainer(named: "bare-project")
+        let checkout = container.appendingPathComponent("main")
+        git(["worktree", "add", "-q", "feature", "-b", "feature"], in: checkout)
+        let feature = checkout.appendingPathComponent("feature")
+        try FileManager.default.removeItem(at: feature.appendingPathComponent(".git"))
+        XCTAssertTrue(
+            Git.Operations.registeredWorktrees(at: checkout.path)?
+                .contains { $0.path.canonicalPath == feature.path.canonicalPath } == true,
+            "precondition: git still lists the half-removed worktree"
+        )
+
+        let outcome = Git.Operations.removeWorktree(projectPath: checkout.path, worktreePath: feature.path)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: feature.path))
+        XCTAssertNil(outcome.gitFailure)
+    }
+
     /// Equality was the only containment check: a target that *encloses* the
     /// project directory is not equal to it, and `removeItem` took the project
     /// with it.
