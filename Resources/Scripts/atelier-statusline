@@ -11,6 +11,10 @@ INPUT=$(cat)
 PORT_FILE="$HOME/Library/Caches/atelier/hook-port"
 if [ -f "$PORT_FILE" ]; then
   PORT=$(cat "$PORT_FILE")
+  # The listener's per-launch token, sent when the app publishes one — the same
+  # file and header atelier-hook uses (see HookEventReceiver.requiresToken).
+  TOKEN=""
+  [ -f "$HOME/Library/Caches/atelier/hook-token" ] && TOKEN=$(cat "$HOME/Library/Caches/atelier/hook-token")
   # Interpolated into a JSON string, so the same escaping atelier-hook does.
   # INPUT is raw on purpose — it is Claude Code's own JSON, not a string being
   # embedded in one.
@@ -21,6 +25,7 @@ if [ -f "$PORT_FILE" ]; then
   # update triggers, and the row is hidden while it runs.
   curl -s -X POST "http://127.0.0.1:${PORT}/statusline" \
     -H "Content-Type: application/json" \
+    ${TOKEN:+-H "X-Atelier-Hook-Token: $TOKEN"} \
     -d "$BODY" \
     --max-time 1 -o /dev/null 2>/dev/null
 fi

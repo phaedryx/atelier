@@ -272,7 +272,11 @@ final class HookEventReceiverTests: XCTestCase {
 
     /// POSTs one hook envelope over a raw socket — the same shape `atelier-hook`
     /// sends with curl — and returns the events the receiver produced.
-    private func post(_ envelope: [String: Any], timeout: TimeInterval = 10) throws -> [AgentEvent] {
+    private func post(
+        _ envelope: [String: Any],
+        timeout: TimeInterval = 10,
+        headers: [String: String] = [:]
+    ) throws -> [AgentEvent] {
         var received: [AgentEvent] = []
         let delivered = expectation(description: "hook event routed")
         delivered.assertForOverFulfill = false
@@ -281,7 +285,7 @@ final class HookEventReceiverTests: XCTestCase {
             delivered.fulfill()
         }
 
-        let fd = try sendEnvelope(envelope, timeout: timeout)
+        let fd = try sendEnvelope(envelope, timeout: timeout, headers: headers)
         defer { close(fd) }
         wait(for: [delivered], timeout: timeout)
         return received
@@ -290,12 +294,12 @@ final class HookEventReceiverTests: XCTestCase {
     /// POSTs an envelope the receiver is meant to *ignore*, and fails if anything
     /// comes out of it. An event the mapper drops has no arrival to wait for, so
     /// this waits out a window instead of one.
-    private func postExpectingNothing(_ envelope: [String: Any]) throws {
+    private func postExpectingNothing(_ envelope: [String: Any], headers: [String: String] = [:]) throws {
         let quiet = expectation(description: "no hook event routed")
         quiet.isInverted = true
         receiver.onEvent = { _, _ in quiet.fulfill() }
 
-        let fd = try sendEnvelope(envelope, timeout: 10)
+        let fd = try sendEnvelope(envelope, timeout: 10, headers: headers)
         defer { close(fd) }
         wait(for: [quiet], timeout: 1)
     }
@@ -303,7 +307,12 @@ final class HookEventReceiverTests: XCTestCase {
     /// Opens a socket to the listener and writes one envelope to it. Returns the
     /// descriptor so the caller can hold the connection open until it has
     /// finished waiting — closing it here would race the receiver's read.
-    private func sendEnvelope(_ envelope: [String: Any], timeout: TimeInterval, target: String = "/hook") throws -> Int32 {
+    private func sendEnvelope(
+        _ envelope: [String: Any],
+        timeout: TimeInterval,
+        target: String = "/hook",
+        headers: [String: String] = [:]
+    ) throws -> Int32 {
         receiver.start()
 
         // Ask the listener for its port rather than reading hook-port: the file
@@ -319,7 +328,8 @@ final class HookEventReceiverTests: XCTestCase {
         let resolved = try XCTUnwrap(port, "hook receiver did not bind a port")
 
         let body = try JSONSerialization.data(withJSONObject: envelope)
-        let head = "POST \(target) HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n"
+        let extra = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
+        let head = "POST \(target) HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\(extra)Content-Length: \(body.count)\r\n\r\n"
         var request = Data(head.utf8)
         request.append(body)
 
@@ -718,6 +728,124 @@ final class HookEventReceiverTests: XCTestCase {
         ])
 
         XCTAssertEqual(events.map(\.type), [.agentToolDone])
+    }
+
+    // MARK: - Turns that end without Stop
+
+    private func hookEnvelope(_ input: [String: Any]) -> [String: Any] {
+        ["event_input": input, "project_dir": "/tmp/atelier-hook-test", "surface_id": ""]
+    }
+
+    /// A tool that fails fires `PostToolUseFailure` *instead of* `PostToolUse`.
+    /// Unregistered, the bracket `PreToolUse` opened never closed, and the
+    /// sweep exempted a dead tool call for the whole grace period.
+    func test_aFailedTool_closesItsBracket() throws {
+        let events = try post(hookEnvelope([
+            "hook_event_name": "PostToolUseFailure",
+            "tool_name": "Bash",
+            "error": "Command exited with non-zero status code 1",
+        ]))
+        XCTAssertEqual(events.map(\.type), [.agentToolDone])
+    }
+
+    /// The meta tools stay filtered on this side of the bracket too.
+    func test_aFailedMetaTool_reportsNothing() throws {
+        try postExpectingNothing(hookEnvelope(["hook_event_name": "PostToolUseFailure", "tool_name": "Skill"]))
+    }
+
+    /// An API error ends the turn with `StopFailure` and no `Stop`. Without it
+    /// the row read Working, then Stalled, for a session sitting at its prompt.
+    func test_stopFailure_endsTheTurn() throws {
+        let events = try post(hookEnvelope(["hook_event_name": "StopFailure", "error": "rate_limit"]))
+        XCTAssertEqual(events.map(\.type), [.agentIdle])
+        XCTAssertEqual(events.first?.agentId, "main")
+    }
+
+    /// `idle_prompt` is the one signal that follows a turn the user
+    /// interrupted: neither `Stop` nor `StopFailure` fires for one.
+    func test_idlePromptNotification_reportsThatTheAgentIsAtItsPrompt() throws {
+        let events = try post(hookEnvelope([
+            "hook_event_name": "Notification",
+            "notification_type": "idle_prompt",
+            "message": "Claude is waiting for your input",
+        ]))
+        XCTAssertEqual(events.map(\.type), [.agentStatus])
+        XCTAssertEqual(events.first?.status, AgentEvent.idlePromptStatus)
+    }
+
+    /// Classified by `notification_type`, not by grepping the message.
+    func test_permissionPromptNotification_isClassifiedByItsType() throws {
+        let events = try post(hookEnvelope([
+            "hook_event_name": "Notification",
+            "notification_type": "permission_prompt",
+            "message": "Claude needs your go-ahead to use Bash",
+        ]))
+        XCTAssertEqual(events.first?.status, "permissionRequired")
+    }
+
+    /// A typed notification that is neither says nothing about the turn —
+    /// even when its text happens to mention a permission.
+    func test_anUnrelatedNotificationType_reportsNothing() throws {
+        try postExpectingNothing(hookEnvelope([
+            "hook_event_name": "Notification",
+            "notification_type": "auth_success",
+            "message": "Permission granted to your account",
+        ]))
+    }
+
+    // MARK: - Who may post
+
+    /// A web page can reach a loopback port: a `fetch` or a form POST is a
+    /// "simple request" the browser sends without asking, so any page open in
+    /// any browser could forge an agent's state. Browsers always say where such
+    /// a request came from, and nothing that legitimately posts here — curl
+    /// from `atelier-hook` — sends an `Origin`.
+    func test_aRequestFromAWebPage_isRefused() throws {
+        try postExpectingNothing(
+            hookEnvelope(["hook_event_name": "Stop"]),
+            headers: ["Origin": "https://example.com"]
+        )
+    }
+
+    func test_aRequestFromAWebPage_isRefusedWhateverTheHeadersCase() throws {
+        try postExpectingNothing(
+            hookEnvelope(["hook_event_name": "Stop"]),
+            headers: ["origin": "null"]
+        )
+    }
+
+    /// The port and the token are two files, so a hook that runs while
+    /// another build is launching can pair the old port with the new token.
+    /// While a missing token is taken anyway, refusing a wrong one buys no
+    /// protection and loses that event, so it is taken too.
+    func test_aRequestWithAnotherLaunchsToken_isTakenWhileTokensAreOptional() throws {
+        let events = try post(
+            hookEnvelope(["hook_event_name": "Stop"]),
+            headers: ["X-Atelier-Hook-Token": "another-launchs-token"]
+        )
+        XCTAssertEqual(events.map(\.type), [.agentIdle])
+    }
+
+    func test_aRequestWithThisLaunchsToken_isTaken() throws {
+        let events = try post(hookEnvelope(["hook_event_name": "Stop"]), headers: ["x-atelier-hook-token": receiver.token])
+        XCTAssertEqual(events.map(\.type), [.agentIdle])
+    }
+
+    /// Whether a request without a token is taken is a policy switch:
+    /// `atelier-hook` scripts bundled before the token send none, and the
+    /// settings.json entry can still point at one.
+    func test_aMissingOrWrongToken_isTakenOnlyWhileTokensAreOptional() {
+        XCTAssertTrue(HookEventReceiver.authorizes(presented: nil, expected: "t", required: false))
+        XCTAssertFalse(HookEventReceiver.authorizes(presented: nil, expected: "t", required: true))
+        XCTAssertTrue(HookEventReceiver.authorizes(presented: "t", expected: "t", required: true))
+        XCTAssertTrue(HookEventReceiver.authorizes(presented: "u", expected: "t", required: false))
+        XCTAssertFalse(HookEventReceiver.authorizes(presented: "u", expected: "t", required: true))
+        XCTAssertFalse(HookEventReceiver.authorizes(presented: "", expected: "t", required: true))
+    }
+
+    func test_theToken_isLongAndDiffersPerReceiver() {
+        XCTAssertGreaterThanOrEqual(receiver.token.count, 32)
+        XCTAssertNotEqual(HookEventReceiver.makeToken(), HookEventReceiver.makeToken())
     }
 
     // MARK: - Channel liveness ping

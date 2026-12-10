@@ -628,6 +628,58 @@ final class WorkstreamAgentStateTrackerTests: XCTestCase {
         XCTAssertEqual(usage?.usedTokens, 42_000)
     }
 
+    // MARK: - A turn that ended without Stop
+
+    /// An interrupted turn fires neither `Stop` nor `StopFailure`; the
+    /// `idle_prompt` notification is the only report that the agent is back at
+    /// its prompt. Without it the row read Working and then Stalled.
+    func test_idlePrompt_endsAWorkingTurn() {
+        let pane = wsID
+        handle(fromSurface(pane, .waiting(agentId: "main")))
+        handle(fromSurface(pane, .toolStart(agentId: "main", tool: "Bash")))
+
+        handle(fromSurface(pane, .status(agentId: "main", status: AgentEvent.idlePromptStatus)))
+
+        XCTAssertEqual(tracker.state(for: wsID), .needsAttention(.justFinished))
+        XCTAssertEqual(tracker.activeRunCount(for: wsID), 0)
+        XCTAssertEqual(tracker.state(forSurface: pane), .idle)
+    }
+
+    func test_idlePrompt_endsAStalledTurn() {
+        handle(.waiting(agentId: "main"))
+        backdateMainRun(secondsAgo: Workstream.AgentStateTracker.wedgeThreshold + 1)
+        tracker.sweepForStalls()
+        XCTAssertEqual(tracker.state(for: wsID), .stalled)
+
+        handle(.status(agentId: "main", status: AgentEvent.idlePromptStatus))
+
+        XCTAssertEqual(tracker.state(for: wsID), .needsAttention(.justFinished))
+    }
+
+    /// It repeats while the agent sits idle. A row the user has already looked
+    /// at must not light up again for a turn that ended long ago.
+    func test_idlePrompt_doesNotReRingARowAlreadySeen() {
+        handle(.waiting(agentId: "main"))
+        handle(.idle(agentId: "main"))
+        tracker.markSeen(workstreamID: wsID)
+        XCTAssertEqual(tracker.state(for: wsID), .idle)
+
+        handle(.status(agentId: "main", status: AgentEvent.idlePromptStatus))
+
+        XCTAssertEqual(tracker.state(for: wsID), .idle)
+    }
+
+    /// A pending permission prompt is also "waiting for input", and it is the
+    /// more specific thing to say.
+    func test_idlePrompt_leavesAPermissionPromptStanding() {
+        handle(fromSurface(wsID, .status(agentId: "main", status: "permissionRequired")))
+
+        handle(fromSurface(wsID, .status(agentId: "main", status: AgentEvent.idlePromptStatus)))
+
+        XCTAssertEqual(tracker.state(for: wsID), .needsAttention(.permission))
+        XCTAssertEqual(tracker.state(forSurface: wsID), .needsAttention(.permission))
+    }
+
     // MARK: - Per-surface attribution
 
     /// Builds an event stamped with the surface it came from, the way
@@ -682,10 +734,74 @@ final class WorkstreamAgentStateTrackerTests: XCTestCase {
         XCTAssertNil(tracker.state(forSurface: pane))
     }
 
-    func test_workstreamState_isUnaffectedBySurfaceStamping() {
-        let pane = UUID()
-        handle(fromSurface(pane, .idle(agentId: "main")))
-        XCTAssertEqual(tracker.state(for: wsID), .needsAttention(.justFinished), "the sidebar's signal must not change")
+    /// The Coding Agent's surface id *is* the workstream id, exported
+    /// uppercase while the id is written lowercase — so its events drive the
+    /// row whatever the casing.
+    func test_theCodingAgentsOwnSurface_drivesTheRow() {
+        handle(fromSurface(wsID, .waiting(agentId: "main")))
+        var stamped = AgentEvent.idle(agentId: "main")
+        stamped.surfaceID = wsID.uuidString.lowercased()
+        handle(stamped)
+
+        XCTAssertEqual(tracker.state(for: wsID), .needsAttention(.justFinished))
+        XCTAssertEqual(tracker.state(forSurface: wsID), .idle)
+    }
+
+    /// A second agent in the same worktree — a reviewer `open_agent_tab`
+    /// started — reports the same project_dir. Attributed by directory alone,
+    /// its `Stop` emptied the Coding Agent's roster and marked a working row
+    /// finished. Its events describe its own pane and nothing else.
+    func test_aSecondAgentInTheWorktree_leavesTheRowAndRosterAlone() {
+        let reviewer = UUID()
+        handle(fromSurface(wsID, .waiting(agentId: "main")))
+        handle(fromSurface(wsID, .toolStart(agentId: "main", tool: "Bash")))
+
+        handle(fromSurface(reviewer, .waiting(agentId: "main")))
+        handle(fromSurface(reviewer, .idle(agentId: "main")))
+
+        XCTAssertEqual(tracker.state(for: wsID), .working)
+        XCTAssertEqual(tracker.activeRunCount(for: wsID), 1)
+        XCTAssertEqual(tracker.state(forSurface: reviewer), .idle, "the reviewer's own pane still tracks its turn")
+        XCTAssertEqual(tracker.state(forSurface: wsID), .working)
+    }
+
+    /// Its session ending is not the Coding Agent's session ending.
+    func test_aSecondAgentsSessionEnd_keepsTheContextMeter() {
+        statusLineReading(5678, surface: wsID.uuidString)
+        handle(fromSurface(wsID, .waiting(agentId: "main")))
+
+        handle(fromSurface(UUID(), .sessionEnded()))
+
+        XCTAssertEqual(tracker.contextUsage[wsID]?.usedTokens, 5678)
+        XCTAssertEqual(tracker.state(for: wsID), .working)
+    }
+
+    /// Its transcript is not the Coding Agent's either.
+    func test_aSecondAgentsTranscript_isNotRead() throws {
+        let url = tempTranscriptURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeTranscript(url: url, usedTokens: 1234)
+
+        handle(fromSurface(UUID(), .idle(agentId: "main", transcriptPath: url.path)))
+
+        XCTAssertNil(tracker.contextUsage[wsID])
+    }
+
+    /// A second agent alone in the worktree must not make the row claim a live
+    /// session: `hasLiveSession` is what lets a row speak at all.
+    func test_aSecondAgent_doesNotMarkTheSessionLive() {
+        handle(fromSurface(UUID(), .waiting(agentId: "main")))
+
+        XCTAssertFalse(tracker.hasLiveSession(for: wsID))
+    }
+
+    /// No surface id is a Claude session started by hand in the worktree: the
+    /// only agent Atelier knows of there, so it is taken as the row's.
+    func test_anEventWithNoSurface_stillDrivesTheRow() {
+        handle(.waiting(agentId: "main"))
+        handle(.idle(agentId: "main"))
+
+        XCTAssertEqual(tracker.state(for: wsID), .needsAttention(.justFinished))
     }
 
     func test_surfaceState_toolActivityMeansWorking() {

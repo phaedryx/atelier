@@ -48,6 +48,21 @@ which is why a slow MCP server read as a wedge. MCP calls are ordinary tool call
 the slowest, and belong inside a bracket. Only `Skill` and `ToolSearch` are filtered, on both
 sides.
 
+**A turn can end three ways, and only two of them say so.** `Stop` ends a turn that finished;
+`StopFailure` fires *instead* for one an API error ended, and `PostToolUseFailure` fires instead
+of `PostToolUse` for a tool that failed — both registered, or the row read Working and then
+Stalled for an agent sitting at its prompt. A turn the **user interrupts** fires neither `Stop`
+nor `StopFailure` (Claude Code's hooks docs say so), and cancelling a running tool fires no
+`PostToolUseFailure` either. The only report that follows is the `Notification` whose
+`notification_type` is `idle_prompt`, once the agent has sat at its prompt a while — so an
+interrupt still reads Working until then, and no registration can close that gap. The tracker
+treats `idle_prompt` (`AgentEvent.idlePromptStatus`) as the turn ending **only while the row or
+surface still shows one running** (`turnIsRunning`): it repeats for as long as the agent idles, so
+ungated it would re-light a row the user had already looked at, and a pending permission prompt
+is the more specific thing to show. `Notification` is classified by `notification_type` when the
+payload has one (`permission_prompt` → permission, every other type → nothing), and falls back to
+matching the message only for a Claude Code too old to send it.
+
 **Cursor CLI's turn events are aliases, not a second mapper.** `baseHookEvents` reads Cursor's
 `stop` as `Stop` and `beforeSubmitPrompt` as `UserPromptSubmit`; both payloads carry the name in
 `hook_event_name`, the same key Claude Code uses. Nothing else Cursor sends is mapped. Three
@@ -63,12 +78,35 @@ facts behind the wiring, all observed against cursor-agent 2026.10.19:
   workspace Cursor runs the hook in — in its place (`AtelierHookScriptTests`).
 - **Release wins the global entry, and that is not path-blindness left half-done.** An
   Atelier entry whose script is gone is replaced by any build; one at another *live* path is
-  replaced only by the release build (`reclaimsLiveEntries`). Path-blind (the Claude half's rule)
-  lets a debug build that installed first keep `~/.cursor/hooks.json` pointing into a worktree
-  that will be cleaned; path-greedy has debug and release fighting over it on every launch.
+  replaced only by the release build (`reclaimsLiveEntries`). Path-blind lets a debug build that
+  installed first keep `~/.cursor/hooks.json` pointing into a worktree that will be cleaned;
+  path-greedy has debug and release fighting over it on every launch.
 - **A Cursor payload's `transcript_path` is dropped** (`mapHookEvent`, keyed on
   `cursor_version`, which only Cursor sends). It names a Cursor transcript, which the context
   meter would read as Claude's format.
+
+**The Claude half replaces dead entries too, and stops there.** `~/.claude/settings.json` used to
+be fully path-blind: any command containing `atelier-hook` counted as installed, so a first
+install from a mounted DMG or a since-cleaned worktree build left every Claude Code session on
+the machine running a missing command forever. Now a command whose script is gone (and is not
+this build's own path) is removed from its entry — the command, never the entry, the same rule as
+a wrong-kind command — and ours is added. A command at another *live* path still stands, from
+any build: the Claude half has no `reclaimsLiveEntries`, because nothing has gone wrong there
+that release-wins would fix, and adopting it would be a policy change rather than this repair. **Only an absolute path is ever called dead** (`HookInstaller.Cursor.scriptExists`, which both
+halves share): `bash /x/atelier-hook`, `~/bin/atelier-hook` and `$HOME/...` need a shell to
+resolve, and reading their first word as a file once marked every such hand-written entry dead
+and deleted it from the settings every Claude session shares.
+
+**Both files are written only when their content changes, through a symlink, and in the
+file's own mode** (`HookInstaller.writeJSON`). Install runs on every launch, and both files are
+commonly symlinks into a dotfiles repository. The Claude writer used to rewrite on every launch
+regardless; an atomic write replaces the *link* with a regular file in the default mode, forking
+the user's config from its repo; and `JSONSerialization` escaped every `/` as `\/`. A link
+whose target does not exist yet (a dotfiles checkout not made) is followed by hand
+(`resolvingLink`), since `resolvingSymlinksInPath` returns such a link unchanged and the write
+would replace it. The change
+check compares parsed values, not bytes, so a file in a format we would never write is still
+left alone when it already says the right thing.
 
 ### The hook channel is checked, not assumed
 
@@ -154,6 +192,30 @@ until someone answers. `AgentStatusLabel` also exists because the row and the ro
 already drifted: the row grew a permission state and a live-session-aware idle that the cards
 never learned.
 
+**A request carrying `Origin` is refused, on every route.** The listener is loopback-only, but
+a web page can reach loopback: a `fetch` or form POST is a "simple request" a browser sends
+without a preflight, so any open page could forge an agent's state or answer a held permission
+prompt. Browsers always attach `Origin` to such a request; nothing that legitimately posts here
+does, since `atelier-hook`, `atelier-statusline` and `HookChannelProbe` all post with curl. This
+does nothing about another *local process*, which can omit the header.
+
+**The token answers the local process, and is not yet required.** Each launch makes a 32-byte
+secret (`HookEventReceiver.token`), publishes it in `hook-token` beside the port file (mode
+0600, renamed in, written *before* the port and removed *after* it), and `atelier-hook` and `atelier-statusline` both send it as
+`X-Atelier-Hook-Token` when the file exists. The check covers every route, `/statusline`
+included, so a script that posts here and does not send it is cut off the moment the
+requirement goes on. **It is in its own file because every older script reads `hook-port` whole as a
+number** — a second line there would break its URL. A *missing* or *wrong* token is
+still taken (`requiresToken`, off). Missing, because `~/.claude/settings.json` can point at a
+script bundled before the token, and with the requirement on, an older script talking to a newer
+app is refused silently and every Claude session on the machine goes dark until both builds are
+current. Wrong, because the port and the token are two files: a hook that runs while another
+build is launching can read the old port and the new token, and refusing it lost that event while
+protecting nothing an omitted header did not already get past. So today **any local process can
+still forge state**, and the token is groundwork. Before the requirement goes on, the port and
+token must be published together in one renamed file (beside `hook-port`, which older scripts
+still read whole as a number), or that race starts dropping real events.
+
 ### System prompts
 
 The Coding Agent receives additional system prompts via `--append-system-prompt` based on
@@ -227,12 +289,15 @@ Four consequences worth keeping:
 3. **Only the main session's reading is taken.** `open_agent_tab` registers
    the status line for the agent it spawns too, and two agents in one worktree
    report the same `project_dir` — so `handleStatusLine` drops a payload whose
-   surface id is not the workstream's own, the same restriction the transcript
-   path gets from `event.agentId == "main"`. The comparison is on `UUID` values,
+   surface id is not the workstream's own, the same rule `handle` applies to
+   hook events (below). `event.agentId == "main"` is **not** that restriction:
+   every top-level agent's events are "main", whichever tab it runs in; it
+   separates a session from its subagents, not one session from another. The comparison is on `UUID` values,
    never on the strings: `ATELIER_SURFACE_ID` is exported uppercase and the
    workstream id is written lowercase, so comparing text would reject every real
-   Coding Agent tab. A payload with no surface id at all is a session started by
-   hand in the worktree and is taken.
+   Coding Agent tab. A payload with no surface id at all is a session started
+   outside any Atelier tab (an external terminal in the worktree) and is taken; one
+   started by hand in an Atelier Terminal tab carries that tab's surface id and is not.
 4. **A status line reading does not mark a session live.**
    `AgentStateTracker.handleStatusLine` sets `contextUsage` and deliberately
    does not touch `liveSessionIDs`, the roster, or any stall clock. The status
@@ -240,6 +305,26 @@ Four consequences worth keeping:
    agent is alive in the sense the row's status word means — and `hasLiveSession`
    is what decides whether a row may speak at all, which `HookChannelBanner`
    depends on.
+
+**The row, the roster and the context meter belong to the Coding Agent alone.** A hook
+event is attributed to a workstream by `project_dir`, which a second agent in the same
+worktree — a reviewer `open_agent_tab` started — shares. Attributed by directory alone, that
+agent's `Stop` emptied the Coding Agent's roster and marked a working row finished (and the next
+`PreToolUse` did not lift it), and its `SessionEnd` dropped the meter. So `handle` applies the
+status line's rule: an event whose surface id parses to a UUID other than the workstream's own
+updates **that surface's** state (`surfaceStates`, which `AgentNudge` and `PromptInjector` read)
+and nothing else — no roster, no row, no transcript, no `liveSessionIDs`, no sweep timer. No
+surface id is a session started outside any Atelier tab — an external terminal in the worktree —
+and is taken; an unparseable one is dropped. **A session the user starts by hand in an Atelier
+Terminal tab is a second agent too**: every tab exports its own `ATELIER_SURFACE_ID`
+(`TerminalContainerView.terminalEnvVars(for:)`), so running `claude` there instead of in the
+Coding Agent tab leaves the row, roster and hook-fed meter alone, as the status line already did
+for the meter. Telling it apart from an `open_agent_tab` reviewer would need a spawn-time marker,
+and the row would then flap between two agents whenever both run. Two consequences worth knowing: a *peer's* permission prompt no longer turns the row
+orange or posts the desktop notification. With in-app approval on, its banner still says it is
+from another pane (`PermissionRequestBanner.isFromAnotherPane`); with it off, the peer's own pane
+is where it asks. (An earlier commit, b4de0fac, attributed by surface id to tell *group
+coordinators* apart; it went with the groups revert, 44f8c43d, and solved a different problem.)
 
 **The transcript is the fallback and stays one.** `TranscriptContextReader`
 parses `message.usage` out of the JSONL tail, which works, but Claude Code's own

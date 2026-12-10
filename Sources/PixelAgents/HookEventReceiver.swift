@@ -4,6 +4,7 @@
 import Foundation
 import Network
 import os
+import Security
 
 private let logger = Logger(subsystem: "atelier", category: "hook-receiver")
 
@@ -157,6 +158,52 @@ final class HookEventReceiver: @unchecked Sendable {
         .seconds(min(30, 1 << max(0, failures - 1)))
     }
 
+    /// This launch's secret, published beside the port in `hook-token`
+    /// (mode 0600) and sent back by `atelier-hook` as `X-Atelier-Hook-Token`.
+    /// Any local process can reach a loopback port; only one that can read the
+    /// user's cache directory can present this.
+    let token = HookEventReceiver.makeToken()
+
+    /// Whether a request without a token is refused.
+    ///
+    /// **Off, deliberately, for now.** The rendezvous is one global file shared
+    /// by every installed build, and `~/.claude/settings.json` may still point
+    /// at an `atelier-hook` bundled before the token, which sends none. With
+    /// this on, an older script talking to a newer app is refused — silently,
+    /// since hooks fail silent by design — and every Claude session on the
+    /// machine goes dark until both builds are current.
+    ///
+    /// While off, a *wrong* token is taken too. The port and the token are two
+    /// files, so a hook running while another build launches can pair the old
+    /// port with the new token; refusing it lost that event and protected
+    /// nothing an omitted header did not already get past. Publish both in one
+    /// file before turning this on.
+    static let requiresToken = false
+
+    static func makeToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            // No randomness means no secret worth publishing; a fresh UUID's
+            // entropy is the fallback rather than a fixed string.
+            return UUID().uuidString + UUID().uuidString
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Whether a request presenting `presented` may be taken by a listener
+    /// whose token is `expected`. Static, so the rule is testable without the
+    /// published file, which the suite must never write.
+    static func authorizes(presented: String?, expected: String, required: Bool) -> Bool {
+        guard required else { return true }
+        guard let presented else { return false }
+        // Constant-time over equal lengths: the comparison must not say how
+        // much of a guess was right.
+        let lhs = Array(presented.utf8)
+        let rhs = Array(expected.utf8)
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+
     private init() {}
 
     // MARK: - Lifecycle
@@ -169,8 +216,12 @@ final class HookEventReceiver: @unchecked Sendable {
         }
     }
 
+    /// Synchronous, because its one caller is `applicationWillTerminate` and
+    /// the process exits as soon as that returns. Queued asynchronously, the
+    /// port file's removal raced the exit and could leave a rendezvous naming a
+    /// port nothing listens on. Must not be called from `queue` itself.
     func stop() {
-        queue.async { [weak self] in
+        queue.sync { [weak self] in
             guard let self else { return }
             wantsListener = false
             // Read before the teardown clears it: the port is what decides
@@ -411,12 +462,19 @@ final class HookEventReceiver: @unchecked Sendable {
     }
 
     private func parseContentLength(from headerData: Data) -> Int? {
-        guard let headerString = String(data: headerData, encoding: .utf8)?.lowercased() else { return nil }
-        for line in headerString.components(separatedBy: "\r\n") {
-            if line.hasPrefix("content-length:") {
-                let value = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
-                return Int(value)
-            }
+        headerValue(named: "content-length", in: headerData).flatMap { Int($0) }
+    }
+
+    /// The value of the first header called `name` (lowercase), matched
+    /// case-insensitively, or nil when the request has none. The request line
+    /// is skipped: it has no colon-separated name of its own to match.
+    private func headerValue(named name: String, in headerData: Data) -> String? {
+        guard let headerString = String(data: headerData, encoding: .utf8) else { return nil }
+        for line in headerString.components(separatedBy: "\r\n").dropFirst() {
+            guard let colon = line.firstIndex(of: ":"),
+                  line[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == name
+            else { continue }
+            return line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         return nil
     }
@@ -434,6 +492,31 @@ final class HookEventReceiver: @unchecked Sendable {
         // Extract JSON body after \r\n\r\n
         guard let headerEnd = findHeaderEnd(in: data) else {
             sendResponse(on: connection, status: "400 Bad Request", body: "{\"error\":\"no headers\"}")
+            done()
+            return
+        }
+
+        // Refused before anything is parsed, on every route. A web page can
+        // reach a loopback port — a `fetch` or form POST is a "simple request"
+        // the browser sends without a preflight — so without this any page in
+        // any browser could forge an agent's state or answer a permission
+        // prompt. Browsers always attach `Origin` to such a request, and
+        // nothing that legitimately posts here does: `atelier-hook`,
+        // `atelier-statusline` and `HookChannelProbe` all go through curl.
+        if headerValue(named: "origin", in: data[..<headerEnd]) != nil {
+            logger.warning("Refusing a hook request that carries an Origin header")
+            sendResponse(on: connection, status: "403 Forbidden", body: "{\"error\":\"forbidden\"}")
+            done()
+            return
+        }
+
+        guard Self.authorizes(
+            presented: headerValue(named: "x-atelier-hook-token", in: data[..<headerEnd]),
+            expected: token,
+            required: Self.requiresToken
+        ) else {
+            logger.warning("Refusing a hook request without this launch's token")
+            sendResponse(on: connection, status: "403 Forbidden", body: "{\"error\":\"forbidden\"}")
             done()
             return
         }
@@ -744,17 +827,22 @@ final class HookEventReceiver: @unchecked Sendable {
             logger.info("Hook PreToolUse: \(toolName, privacy: .public) agent=\(aid, privacy: .public)")
             return [AgentEvent.toolStart(agentId: aid, tool: toolName, activity: activity)]
 
-        case "PostToolUse":
+        // A failed tool fires `PostToolUseFailure` *instead of* `PostToolUse`,
+        // and closes the same bracket — through the same `isMetaTool` filter,
+        // or a failed `Skill` would close a bracket that was never opened.
+        case "PostToolUse", "PostToolUseFailure":
             let toolName = eventInput["tool_name"] as? String ?? "unknown"
             guard !Self.isMetaTool(toolName) else { return [] }
             let aid = agentId(from: eventInput)
-            logger.info("Hook PostToolUse: \(toolName, privacy: .public) agent=\(aid, privacy: .public)")
+            logger.info("Hook \(hookEventName, privacy: .public): \(toolName, privacy: .public) agent=\(aid, privacy: .public)")
             return [AgentEvent.toolDone(agentId: aid)]
 
         // `stop` and `beforeSubmitPrompt` are Cursor CLI's names for the same
         // two moments; its hooks post through the same `atelier-hook`.
-        case "Stop", "stop":
-            logger.info("Hook Stop: main agent goes idle")
+        // `StopFailure` is Claude Code's Stop for a turn an API error ended,
+        // fired instead of `Stop`.
+        case "Stop", "stop", "StopFailure":
+            logger.info("Hook \(hookEventName, privacy: .public): main agent goes idle")
             return [AgentEvent.idle(agentId: "main")]
 
         case "UserPromptSubmit", "beforeSubmitPrompt":
@@ -810,16 +898,28 @@ final class HookEventReceiver: @unchecked Sendable {
             return [AgentEvent.status(agentId: "main", status: "permissionRequired")]
 
         case "Notification":
-            // Claude Code emits Notification for permission prompts and idle
-            // reminders. The message field is the only signal we have; over-
-            // reporting permission is preferable to under-reporting.
+            // Kept now that `PermissionRequest` reports permission prompts
+            // properly, because the two do not cover the same ground: a prompt
+            // Claude Code resolves from its own allowlist, or raises while
+            // Atelier is down, reaches us here and nowhere else. They set the
+            // same state, so arriving by both routes is harmless.
             //
-            // Kept now that `PermissionRequest` reports the same thing properly,
-            // because the two do not cover the same ground: a prompt Claude Code
-            // resolves from its own allowlist, or raises while Atelier is down,
-            // reaches us here and nowhere else. This is the lossy fallback and
-            // `PermissionRequest` is the authoritative path; they set the same
-            // state, so arriving by both routes is harmless.
+            // Classified by `notification_type`. `idle_prompt` matters most:
+            // it is the only report that follows a turn the user interrupted,
+            // since neither `Stop` nor `StopFailure` fires for one. Every other
+            // type (auth, elicitation, quota…) says nothing about the turn.
+            if let type = eventInput["notification_type"] as? String {
+                let status: String? = switch type {
+                case "permission_prompt": "permissionRequired"
+                case "idle_prompt": AgentEvent.idlePromptStatus
+                default: nil
+                }
+                logger.info("Hook Notification: type=\(type, privacy: .public)")
+                return status.map { [AgentEvent.status(agentId: "main", status: $0)] } ?? []
+            }
+            // A Claude Code that predates `notification_type`: the message is
+            // the only signal, and over-reporting permission is preferable to
+            // under-reporting.
             let message = (eventInput["message"] as? String) ?? ""
             let lower = message.lowercased()
             let isPermission = lower.contains("permission") || lower.contains("approval")
@@ -853,6 +953,13 @@ final class HookEventReceiver: @unchecked Sendable {
         return cacheDir.appendingPathComponent("hook-port").path
     }
 
+    /// Beside the port file rather than in it: every `atelier-hook` before the
+    /// token reads the port file whole as a number, and a second line there
+    /// would break its URL.
+    private var tokenFilePath: String {
+        (portFilePath as NSString).deletingLastPathComponent + "/hook-token"
+    }
+
     /// Publishing is skipped under XCTest. There is exactly one port file, and
     /// `Resources/Scripts/atelier-hook` is installed globally in
     /// `~/.claude/settings.json`, so it cannot know which process wrote it: a
@@ -873,6 +980,20 @@ final class HookEventReceiver: @unchecked Sendable {
         let cacheDir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/atelier")
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        // The token first: a script that reads the new port must find the
+        // token that goes with it, never the previous launch's. Written to a
+        // private temporary and renamed in, so it is never readable by others
+        // and never seen half-written.
+        let temporary = tokenFilePath + ".\(ProcessInfo.processInfo.processIdentifier)"
+        if FileManager.default.createFile(
+            atPath: temporary,
+            contents: Data(token.utf8),
+            attributes: [.posixPermissions: 0o600]
+        ) {
+            if rename(temporary, tokenFilePath) != 0 {
+                try? FileManager.default.removeItem(atPath: temporary)
+            }
+        }
         let portString = String(port)
         try? portString.write(toFile: portFilePath, atomically: true, encoding: .utf8)
         logger.info("Wrote port \(port) to \(self.portFilePath)")
@@ -903,6 +1024,9 @@ final class HookEventReceiver: @unchecked Sendable {
             return
         }
         try? FileManager.default.removeItem(atPath: portFilePath)
+        // Its token goes with it. Removed second, so a script never reads a
+        // port whose token has already gone.
+        try? FileManager.default.removeItem(atPath: tokenFilePath)
     }
 
     /// Whether the rendezvous file as read belongs to an instance on `ownPort`.

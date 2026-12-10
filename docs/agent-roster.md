@@ -18,7 +18,7 @@ Claude Code hooks (settings.json)
   → atelier-hook (shell script, reads stdin JSON + CLAUDE_PROJECT_DIR env var)
   → curl POST http://127.0.0.1:{port}/hook
   → HookEventReceiver (NWListener, Swift)
-  → AtelierApp.onEvent → HookEventRouter (fan-out) + Workstream.AgentStateTracker.handle
+  → AtelierApp.onEvent → Workstream.AgentStateTracker.handle
   → Sidebar: status line on the workstream row + WorkstreamAgentRosterView cards
 ```
 
@@ -31,11 +31,13 @@ for these events:
 |---|---|---|---|
 | `PreToolUse` | Agent is about to use a tool | `agentToolStart` (+ activity) | Run's activity text updates |
 | `PostToolUse` | Tool execution finished | `agentToolDone` | Activity cleared |
+| `PostToolUseFailure` | Tool failed (fired instead of `PostToolUse`) | `agentToolDone` | Activity cleared |
 | `Stop` | Main agent finished its turn | `agentIdle` | Main run ends: activity line and context meter leave the row; blue "finished" ring if unselected |
+| `StopFailure` | An API error ended the turn (fired instead of `Stop`) | `agentIdle` | As `Stop` |
 | `UserPromptSubmit` | User sent a message | `agentWaiting` | Main run starts (working ring on the row) |
 | `SubagentStart` | Subagent spawned | `agentCreated` | New roster card for the subagent |
 | `SubagentStop` | Subagent finished | `agentRemoved` | That roster card removed |
-| `Notification` | Permission prompt / idle nudge | `agentStatus` | Orange permission ring + badge |
+| `Notification` | Classified by `notification_type`: `permission_prompt`, or `idle_prompt` (agent at its prompt) | `agentStatus` | Orange permission ring + badge; `idle_prompt` ends a turn the row still shows running |
 
 Each hook entry uses `type: "command"` pointing to the bundled `atelier-hook` script.
 
@@ -52,14 +54,13 @@ exist (app not running), the script exits silently.
 ## Multi-workstream routing
 
 There is a **single** HTTP listener shared across all workstreams.
-`AtelierApp` feeds every event through two consumers:
-
-1. `Workstream.AgentStateTracker.handle(projectDir:event:)` — resolves the
-   payload's `project_dir` to a workstream UUID via `workstreamLookup`
-   (rebuilt by `ContentView` whenever the project list changes) and updates
-   that workstream's roster.
-2. `HookEventRouter.route(projectDir:event:)` — fan-out for any additional
-   registered handlers (none today; kept for future features).
+`AtelierApp` feeds every event to one consumer,
+`Workstream.AgentStateTracker.handle(projectDir:event:)`, which resolves the
+payload's `project_dir` to a workstream UUID via `workstreamLookup` (rebuilt by
+`ContentView` whenever the project list changes) and updates that workstream's
+roster. There used to be a second, `HookEventRouter`, a per-directory handler
+registry that nothing ever registered with; it cost a symlink resolve and a log
+line per tool call on the main thread and was removed.
 
 Unknown `project_dir`s (Claude sessions outside tracked worktrees) are ignored.
 
@@ -73,7 +74,6 @@ worktree paths match.
 |---|---|
 | `Resources/Scripts/atelier-hook` | Shell script invoked by Claude Code hooks. Reads stdin JSON, wraps with `CLAUDE_PROJECT_DIR`, POSTs to localhost. |
 | `Sources/PixelAgents/HookEventReceiver.swift` | NWListener singleton. Parses HTTP POST, maps hook events to `AgentEvent`, derives activity strings from tool name + input, attaches `transcript_path`. |
-| `Sources/PixelAgents/HookEventRouter.swift` | Singleton registry routing events by normalized path. |
 | `Sources/PixelAgents/HookInstaller.swift` | Idempotent install/uninstall of hook entries in `~/.claude/settings.json`. |
 | `Sources/PixelAgents/AgentEvent.swift` | Event model: `agentCreated`, `agentRemoved`, `agentStatus`, `agentToolStart`, `agentToolDone`, `agentIdle`, `agentWaiting`. |
 | `Sources/PixelAgents/TranscriptContextReader.swift` | Extracts context-window usage from Claude Code transcript tails. |

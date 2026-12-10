@@ -444,12 +444,47 @@ extension Workstream {
                 return
             }
 
+            // **The row, the roster and the context meter are the Coding
+            // Agent's**, and the directory alone cannot say whose event this
+            // is: a reviewer or test-writer `open_agent_tab` started shares the
+            // worktree and reports the same project_dir. The Coding Agent's
+            // surface id *is* the workstream id, so an event stamped with any
+            // other surface is a second agent, and it updates that surface's
+            // own state and nothing else — the same rule `handleStatusLine`
+            // applies to the meter. Its `Stop` used to empty the Coding Agent's
+            // roster and mark a working row finished, and its `SessionEnd`
+            // dropped the meter.
+            //
+            // A session the user starts by hand in one of Atelier's Terminal
+            // tabs is a second agent too: every tab exports its own surface id
+            // (`TerminalContainerView.terminalEnvVars(for:)`), so the tab's
+            // session drives that tab's state and not the row. Only a session
+            // started outside any Atelier tab — an external terminal in the
+            // worktree — has no surface id; it is the only agent Atelier knows
+            // of there, and it is taken. A surface id that is not a UUID was set
+            // by something other than Atelier and is dropped, as the status
+            // line drops one: an event that cannot be attributed to the Coding
+            // Agent must not be by default.
+            //
+            // Compared as `UUID` values: `ATELIER_SURFACE_ID` is exported
+            // uppercase and the workstream id is written lowercase.
+            let surfaceID = event.surfaceID.flatMap(UUID.init(uuidString:))
+            if event.surfaceID != nil, surfaceID == nil {
+                return
+            }
+            if let surfaceID, surfaceID != wsID {
+                if event.agentId == "main" {
+                    updateSurfaceState(surfaceID: surfaceID, wsID: wsID, event: event)
+                }
+                return
+            }
+
             ensureSweepTimer()
             liveSessionIDs.insert(wsID)
             updateRoster(wsID: wsID, event: event)
             if event.agentId == "main" {
                 updateMainState(wsID: wsID, event: event)
-                if let surfaceID = event.surfaceID.flatMap(UUID.init(uuidString:)) {
+                if let surfaceID {
                     updateSurfaceState(surfaceID: surfaceID, wsID: wsID, event: event)
                 }
                 switch event.type {
@@ -578,6 +613,13 @@ extension Workstream {
                     list.removeAll { $0.id == event.agentId }
                 }
 
+            case .agentStatus where event.status == AgentEvent.idlePromptStatus && turnIsRunning(wsID):
+                // The agent is at its prompt with a turn still showing: the turn
+                // ended without a `Stop` (an interrupt), so end it as `Stop`
+                // would. Gated like `updateMainState`'s branch, so a repeat of
+                // the notification for a finished turn touches nothing.
+                list.removeAll()
+
             case .agentStatus:
                 // Permission prompts don't change the roster; the sweep skips
                 // workstreams whose main agent is awaiting the user. Compaction
@@ -688,9 +730,11 @@ extension Workstream {
         /// heard no hook from stays silent, which is the honest answer — the
         /// hook channel really is down.
         ///
-        /// **Only the main session's reading is taken**, the same restriction
-        /// the transcript path gets from `event.agentId == "main"`. Two agents
-        /// can share a worktree — `open_agent_tab` registers the status line for
+        /// **Only the main session's reading is taken**, the same rule `handle`
+        /// applies to hook events. (`event.agentId == "main"` does not do this:
+        /// every top-level agent's events are "main", whichever tab it runs
+        /// in — it separates a session from its own subagents, not one
+        /// session from another.) Two agents can share a worktree — `open_agent_tab` registers the status line for
         /// the one it spawns too — and both report the same `project_dir`, so
         /// without this the bar would alternate between two unrelated fill
         /// levels. The Coding Agent tab's surface id *is* the workstream id,
@@ -699,9 +743,12 @@ extension Workstream {
         /// uppercase and the workstream id is written lowercase, so a string
         /// comparison would reject every real Coding Agent tab.
         ///
-        /// A payload carrying no surface id is a Claude session started by hand
-        /// in the worktree, and it is taken for the same reason the hook channel
-        /// takes one: it is the only agent Atelier knows of there.
+        /// A payload carrying no surface id is a Claude session started outside
+        /// any Atelier tab — an external terminal in the worktree — and it is
+        /// taken for the same reason the hook channel takes one: it is the only
+        /// agent Atelier knows of there. A session started by hand in one of
+        /// Atelier's Terminal tabs carries that tab's surface id and is a
+        /// second agent like any other.
         ///
         /// An *unparseable* surface id is dropped rather than treated as an
         /// absent one, and the asymmetry is deliberate. Absent means "no Atelier
@@ -741,6 +788,13 @@ extension Workstream {
                 if event.status == "permissionRequired" {
                     states[wsID] = .needsAttention(.permission)
                 }
+                // `idle_prompt` repeats while an agent sits at its prompt, so it
+                // ends a turn only one the row still shows running: a row the
+                // user has already seen must not light up again, and a pending
+                // permission prompt is the more specific thing to say.
+                if event.status == AgentEvent.idlePromptStatus, turnIsRunning(wsID) {
+                    states[wsID] = currentSelection == wsID ? .idle : .needsAttention(.justFinished)
+                }
                 // Compaction is the agent busy. Worth saying explicitly because a
                 // manual `/compact` starts from an idle row, and leaving it idle
                 // would invite typing into a session that cannot answer yet.
@@ -764,6 +818,15 @@ extension Workstream {
 
             case .agentCreated, .agentRemoved:
                 break
+            }
+        }
+
+        /// Whether the row still shows a turn in progress — what an
+        /// `idle_prompt` notification is allowed to end.
+        private func turnIsRunning(_ wsID: UUID) -> Bool {
+            switch states[wsID] {
+            case .working, .stalled: true
+            default: false
             }
         }
 
@@ -818,6 +881,11 @@ extension Workstream {
                 }
                 if event.status == "compacting" {
                     surfaceStates[surfaceID] = .working
+                }
+                // The interrupted turn's only end-of-turn report; see
+                // `updateMainState`. A permission prompt stays standing.
+                if event.status == AgentEvent.idlePromptStatus, surfaceStates[surfaceID] == .working {
+                    surfaceStates[surfaceID] = .idle
                 }
 
             case .agentSessionStarted:
