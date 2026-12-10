@@ -57,8 +57,8 @@ enum AppCommand: Equatable, Sendable {
 
     // MARK: - Workstream lifecycle
 
-    /// The ⌘⇧W / "Archive Workstream" path, which lands on `Archiver.remove`
-    /// and leaves the files on disk. See CLAUDE.md's "Remove vs purge".
+    /// The ⌘⇧W / "Remove Workstream" path, which lands on `Archiver.remove`
+    /// and leaves the files on disk. See "Remove vs purge" in docs/agents/worktrees.md.
     case archiveWorkstream
     /// A nil id means "the selected workstream", which is what the palette
     /// sends — a command closure is built once and never learns which

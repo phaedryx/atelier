@@ -102,7 +102,7 @@ struct HelpView: View {
                         ShortcutRow(keys: "T", description: "New terminal tab")
                         ShortcutRow(keys: "W", description: "Close tab")
                         ShortcutRow(keys: "R", shift: true, description: "Rename workstream")
-                        ShortcutRow(keys: "W", shift: true, description: "Archive workstream")
+                        ShortcutRow(keys: "W", shift: true, description: "Remove workstream")
                         ShortcutRow(keys: "L", description: "Address bar")
                         ShortcutRow(keys: "Return", shift: true, description: "Start/Rerun")
                     } header: {

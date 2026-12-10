@@ -169,9 +169,9 @@ func defaultPaletteCommands() -> [PaletteCommand] {
                        category: navigation, shortcut: "⌘↑", action: send(.prevProject)),
         PaletteCommand(id: "workstream.rename", title: NSLocalizedString("Rename Workstream", comment: ""), category: navigation,
                        shortcut: "⌘⇧R", isAvailable: workstream, action: post(.renameWorkstream)),
-        PaletteCommand(id: "workstream.archive", title: NSLocalizedString("Archive Workstream", comment: ""), category: navigation,
+        PaletteCommand(id: "workstream.archive", title: NSLocalizedString("Remove Workstream", comment: ""), category: navigation,
                        shortcut: "⌘⇧W", isAvailable: workstream, action: send(.archiveWorkstream)),
-        // Destructive, and sitting one fuzzy match away from Archive — but the
+        // Destructive, and sitting one fuzzy match away from Remove — but the
         // receiver is `ContentView.confirmPurge`, the same entrance the sidebar's
         // context menu uses, so `purgeWarning` and `destroyableWorktreePath` still
         // stand between this row and `git worktree remove`. Posted with no payload:

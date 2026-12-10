@@ -149,7 +149,7 @@ extension Workstream {
         /// Everything both archive paths do to end a workstream in the app,
         /// synchronously and on the main actor.
         ///
-        /// The `Remove vs purge` table in AGENTS.md says purge does what remove
+        /// The `Remove vs purge` table in docs/agents/worktrees.md says purge does what remove
         /// does "plus" more, and for three of these steps it did not: releasing
         /// a permission hold, and dropping the mcp-config and `--settings`
         /// files, were written into `remove` alone. A purge of a workstream

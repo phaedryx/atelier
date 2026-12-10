@@ -72,7 +72,7 @@ a decision spelled inline in a row body is one nothing can pin.
 | | `Archiver.remove` | `Archiver.purge` |
 |---|---|---|
 | Alert | "Remove Workstream" | "Purge Workstream" |
-| Reached by | ⌘⇧W, the menu's "Archive Workstream", the palette, the sidebar context menu's "Remove" — and, per workstream through `Archiver.removeAllWorkstreams`, the three paths that delete a whole project: the sidebar's Delete, the sweep that drops a project whose directory has gone, and Clear Projects | the sidebar context menu's "Purge", and the Purge button on `WorkstreamInfoView`'s merged-PR banner |
+| Reached by | ⌘⇧W, the menu's "Remove Workstream", the palette, the sidebar context menu's "Remove" — and, per workstream through `Archiver.removeAllWorkstreams`, the three paths that delete a whole project: the sidebar's Delete, the sweep that drops a project whose directory has gone, and Clear Projects | the sidebar context menu's "Purge", and the Purge button on `WorkstreamInfoView`'s merged-PR banner |
 | Runs `dispose`? | no | yes, before the worktree goes |
 | Files on disk | **kept** | `git worktree remove`, local branch deleted, default branch re-fetched |
 | `ATELIER_SLOT` | retired under the path — still held | retired under the path — `dispose` still sees it; freed by the sweep once `git worktree remove` has run |
@@ -118,9 +118,12 @@ would publish the whole `@Published` list N times for a project about to leave
 it. Nothing in that path touches the project directory on disk, which is what
 makes it safe for the missing-directory sweep to call.
 
-The naming is not self-consistent and reading it as such is the trap: the *menu*
-says "Archive", its *alert* says "Remove", and the one that actually deletes work
-is neither. `purge` is the destructive path, and everything in these docs
+The code and the UI name this differently, and reading one as the other is the
+trap: every user-facing surface — menu, palette, Help, alert, context menu — says
+"Remove", while the code still says archive (`Archiver`, `.archiveWorkstream`,
+"both archive paths", which means remove *and* purge). The menu used to say
+"Archive Workstream" over a "Remove" alert; do not bring that word back into the
+UI. Neither name is the one that deletes work. `purge` is the destructive path, and everything in these docs
 about `dispose` running at the end of a workstream's life describes `purge`
 alone.
 

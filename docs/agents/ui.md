@@ -408,7 +408,7 @@ Workstream — when a workstream is active:
 - **Cmd+Shift+S**: Save As (Editor)
 - **Cmd+W**: Close tab
 - **Cmd+Shift+R**: Rename workstream
-- **Cmd+Shift+W**: Archive workstream
+- **Cmd+Shift+W**: Remove workstream
 - **Cmd+L**: Address bar (browser)
 - **Cmd+Shift+Return**: Start/Rerun
 
