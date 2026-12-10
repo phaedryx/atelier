@@ -705,6 +705,10 @@ extension IPC {
         /// Whether a socket reclaim is in flight, so the stack comes up a moment
         /// after this answer rather than immediately.
         let isReclaimingSocket: Bool
+        /// Set when a failing prepare process would not stop execute — the
+        /// sentence the Execution tab shows under Start, which an agent
+        /// starting the stack never sees. See `ProcessCompose.Resolution.prepareWarning`.
+        var prepareWarning: String? = nil
     }
 
     /// Seconds as an agent should read them.

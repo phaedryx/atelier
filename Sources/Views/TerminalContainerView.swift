@@ -838,6 +838,7 @@ struct TerminalContainerView: View {
                     isReclaimingSocket: session.isReclaimingSocket,
                     devCommandFiles: resolved.loadedFiles,
                     startUnavailableReason: resolved.startUnavailableReason,
+                    prepareWarning: resolved.prepareWarning,
                     onSelectionChange: { executeSelectionChanges += 1 },
                     onStart: startRun,
                     onStop: stopRun,
@@ -1046,26 +1047,46 @@ struct TerminalContainerView: View {
     private func startVerificationCheck(named name: String) {
         model.activateSingleton(.verification)
         do {
-            try verificationRunner.start(
+            try verificationRunner.preflight(workstreamID: workstreamID, projectDirectory: projectDirectory, checks: [name])
+        } catch {
+            logger.warning("Verification check \(name, privacy: .public) refused: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        Task { @MainActor in
+            // The git fingerprint and the environment, off the main actor.
+            // See `Runner.startInputs`.
+            let inputs = await verificationRunner.startInputs(
                 workstreamID: workstreamID,
                 projectName: projectName,
                 workstreamName: workstreamName,
                 worktreePath: workingDirectory,
                 projectDirectory: projectDirectory,
-                // The resolved `@State`, not a fresh probe. Resolving here ran
-                // up to six sequential git spawns on the main actor inside a
-                // button handler — and against the *worktree* path, so
-                // `Git.Operations`' per-directory cache missed once per
-                // worktree instead of once per repository. The `.task` above
-                // already resolves this through `AppEnvironment.defaultBranch`,
-                // which is the route AGENTS.md requires of a `@MainActor`
-                // caller, and `verificationTarget` reads the same copy.
                 defaultBranch: defaultBranch,
-                slot: slot,
-                checks: [name]
+                slot: slot
             )
-        } catch {
-            logger.warning("Verification check \(name, privacy: .public) refused: \(error.localizedDescription, privacy: .public)")
+            do {
+                try verificationRunner.start(
+                    workstreamID: workstreamID,
+                    projectName: projectName,
+                    workstreamName: workstreamName,
+                    worktreePath: workingDirectory,
+                    projectDirectory: projectDirectory,
+                    // The resolved `@State`, not a fresh probe. Resolving here ran
+                    // up to six sequential git spawns on the main actor inside a
+                    // button handler — and against the *worktree* path, so
+                    // `Git.Operations`' per-directory cache missed once per
+                    // worktree instead of once per repository. The `.task` above
+                    // already resolves this through `AppEnvironment.defaultBranch`,
+                    // which is the route AGENTS.md requires of a `@MainActor`
+                    // caller, and `verificationTarget` reads the same copy.
+                    defaultBranch: defaultBranch,
+                    slot: slot,
+                    inputs: inputs,
+                    checks: [name]
+                )
+            } catch {
+                logger.warning("Verification check \(name, privacy: .public) refused: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 

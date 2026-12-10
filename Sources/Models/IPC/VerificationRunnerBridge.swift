@@ -91,6 +91,25 @@ extension IPC {
             onFinish: @escaping @Sendable (VerificationRunInfo) -> Void
         ) async throws -> VerificationStart {
             let target = try WorkspaceActions.shared.verificationTarget(workstreamID: workstreamID)
+            // `start`'s refusals before the fingerprint, so an agent's typo is
+            // answered at once. See `Runner.preflight`.
+            try runner.preflight(
+                workstreamID: workstreamID,
+                projectDirectory: target.projectDirectory,
+                checks: checks.isEmpty ? nil : checks
+            )
+            // The git fingerprint and the environment, resolved off the main
+            // actor *before* the synchronous stretch below — the one place an
+            // await is allowed. See `Runner.startInputs`.
+            let inputs = await runner.startInputs(
+                workstreamID: workstreamID,
+                projectName: target.projectName,
+                workstreamName: target.workstreamName,
+                worktreePath: target.worktreePath,
+                projectDirectory: target.projectDirectory,
+                defaultBranch: target.defaultBranch,
+                slot: target.slot
+            )
 
             // Nothing may `await` between these two statements. `Runner.start`
             // hands off to a `Task`, so the earliest its completion can fire is
@@ -107,6 +126,7 @@ extension IPC {
                 projectDirectory: target.projectDirectory,
                 defaultBranch: target.defaultBranch,
                 slot: target.slot,
+                inputs: inputs,
                 checks: checks.isEmpty ? nil : checks
             )
             register(runID: started.id, onFinish: onFinish)

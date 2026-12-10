@@ -112,6 +112,11 @@ struct ExecutionTabView: View {
     /// binary the search paths do not cover, and an `execute` namespace nothing
     /// declares.
     let startUnavailableReason: String?
+    /// Names the `prepare` processes whose failure would not stop execute from
+    /// starting — `ProcessCompose.Resolution.prepareWarning`. Shown in the
+    /// control section, beside the Start it qualifies, and only before a run:
+    /// once execute is up the warning is about a moment that has passed.
+    var prepareWarning: String?
     /// The checklist wrote a new selection. Forwarded so the owner can re-read
     /// the store and re-decide `hasRunnableSelection`; see
     /// `ProcessSelectionView.onSelectionChange`.
@@ -199,6 +204,13 @@ struct ExecutionTabView: View {
             }
 
             runControls
+
+            if !runStarted, canStart, let prepareWarning {
+                Label(prepareWarning, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)

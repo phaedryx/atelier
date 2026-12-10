@@ -91,4 +91,83 @@ final class QuickActionRunnerTests: XCTestCase {
         XCTAssertEqual(runner.state, .failed(.commit))
         XCTAssertEqual(succeeded, [], "nothing ran, so nothing succeeded")
     }
+
+    /// A cancel pressed before the detached task had registered the process
+    /// used to find `runningProcess` still nil and do nothing, so the command
+    /// ran to completion and reported success.
+    func test_cancelImmediatelyAfterStartingStopsTheCommand() async throws {
+        let runner = QuickAction.Runner()
+        var succeeded: [QuickAction] = []
+        runner.onSuccess = { succeeded.append($0) }
+
+        runner.runShellCommand(
+            action: .commit,
+            shell: "/bin/sh",
+            arguments: ["-c", "sleep 3; echo ran-to-completion"],
+            workingDirectory: NSTemporaryDirectory()
+        )
+        runner.cancel()
+
+        let entry = try await waitForCompletedLogEntry(runner)
+        XCTAssertFalse(entry.output.contains("ran-to-completion"), entry.output)
+        XCTAssertNotEqual(entry.exitCode, 0)
+        XCTAssertEqual(succeeded, [])
+    }
+
+    /// `claude -p` starts MCP servers, and a grandchild like that holds the
+    /// output pipe after the shell has exited. The old drain read to EOF and
+    /// `cancel()` only terminated the (already reaped) shell, so the action
+    /// spun until the grandchild chose to exit. Cancel must reach the group.
+    func test_cancelReachesAGrandchildHoldingTheOutputPipe() async throws {
+        let runner = QuickAction.Runner()
+
+        runner.runShellCommand(
+            action: .commit,
+            shell: "/bin/sh",
+            arguments: ["-c", "sleep 30 & echo started"],
+            workingDirectory: NSTemporaryDirectory()
+        )
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        runner.cancel()
+
+        let entry = try await waitForCompletedLogEntry(runner, timeout: 8)
+        XCTAssertTrue(entry.output.contains("started"), entry.output)
+    }
+
+    /// A cancelled run's completion still lands — the kill makes the shell
+    /// exit — and it used to set `state` unconditionally. Cancel and start
+    /// another action, and the first one's late `.failed` overwrote the second
+    /// one's `.running`. A run that is no longer the current one records its
+    /// log entry and leaves `state` alone.
+    func test_aCancelledRunsLateCompletionDoesNotOverwriteTheNextRun() async throws {
+        let runner = QuickAction.Runner()
+
+        runner.runShellCommand(
+            action: .commit,
+            shell: "/bin/sh",
+            arguments: ["-c", "sleep 3"],
+            workingDirectory: NSTemporaryDirectory()
+        )
+        let first = try XCTUnwrap(runner.log.last?.id)
+        runner.cancel()
+        XCTAssertEqual(runner.state, .idle)
+
+        runner.runShellCommand(
+            action: .push,
+            shell: "/bin/sh",
+            arguments: ["-c", "sleep 5"],
+            workingDirectory: NSTemporaryDirectory()
+        )
+        defer { runner.cancel() }
+
+        let deadline = Date().addingTimeInterval(8)
+        while runner.log.first(where: { $0.id == first })?.exitCode == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotNil(runner.log.first(where: { $0.id == first })?.exitCode, "the cancelled run never completed")
+        // `run(action:)` is what sets `.running` before it calls
+        // `runShellCommand`, so here the second run leaves `cancel()`'s `.idle`
+        // in place. The regression is the first run's late `.failed(.commit)`.
+        XCTAssertEqual(runner.state, .idle)
+    }
 }

@@ -117,8 +117,13 @@ final class TmuxSessionTests: XCTestCase {
     /// The end-to-end version: a payload full of characters a shell might act
     /// on, driven through bash -> the login shell -> `sh -c` -> tmux's argv, with
     /// a stub standing in for tmux so nothing starts a server.
-    private func assertTmuxPayloadSurvives(shell: String, file: StaticString = #filePath, line: UInt = #line) throws {
-        let stub = try makeArgvEchoStub()
+    private func assertTmuxPayloadSurvives(
+        shell: String,
+        stubDirectoryPrefix: String = "atelier-tmux-stub-",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let stub = try makeArgvEchoStub(directoryPrefix: stubDirectoryPrefix)
         let command = TmuxSession.wrapCommand(
             tmuxPath: stub,
             sessionName: "atelier/proj/ws/agent",
@@ -139,11 +144,26 @@ final class TmuxSessionTests: XCTestCase {
         try assertTmuxPayloadSurvives(shell: "/bin/zsh")
     }
 
+    /// `tmuxPath` comes from a PATH lookup and `shell` from `$SHELL`, and
+    /// either can sit under a directory with a space in it — a Homebrew
+    /// prefix under `~/Developer Tools`, say. Both were interpolated bare, so
+    /// the shell split the path and ran its first word.
+    func testTmuxPayloadSurvivesWhenTmuxAndTheShellLiveUnderPathsWithSpaces() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("atelier shell dir \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let shell = dir.appendingPathComponent("zsh").path
+        try FileManager.default.createSymbolicLink(atPath: shell, withDestinationPath: "/bin/zsh")
+
+        try assertTmuxPayloadSurvives(shell: shell, stubDirectoryPrefix: "atelier tmux stub ")
+    }
+
     /// Stands in for the tmux binary: prints its arguments and exits, so
     /// `start-server`, `source-file` and `new-session` all no-op.
-    private func makeArgvEchoStub() throws -> String {
+    private func makeArgvEchoStub(directoryPrefix: String = "atelier-tmux-stub-") throws -> String {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("atelier-tmux-stub-\(UUID().uuidString)")
+            .appendingPathComponent("\(directoryPrefix)\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let stub = dir.appendingPathComponent("tmux")

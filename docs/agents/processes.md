@@ -9,7 +9,10 @@ The launcher monitors the child process tree for listening TCP ports using `libp
 state to `~/Library/Caches/<AppConstants.appID>/run-state/<workstream-id>.json` — see the
 **Paths** section below for what `appID` resolves to per build variant, and do not re-spell the
 three here, which is how this line came to name only the release one. The app watches these files
-via FSEvents and retargets the embedded browser when a port is detected.
+via FSEvents and retargets the embedded browser when a port is detected. The snapshot also records the port-shaped
+variables the run was started with (`environmentPorts`, filtered by `RunState.portValues`), so a
+port plan re-resolved while the run is live keeps each name on its own number — see
+`docs/agents/execution-and-config.md`.
 
 ### Child processes
 Everything that spawns a child goes through `ProcessRunner`, which enforces a
@@ -95,6 +98,13 @@ is signalling a stranger:
   lands in its own group and survives this (verified), which it must, since it
   is meant to outlive the client command that started it.
 
+**`Cancellation.cancel` uses the same group kill, keyed on the pid rather than on
+`isRunning`.** A reaped leader is exactly the case the group exists for, and a cancel
+that returned early for one left the pump waiting on the grandchild until the deadline.
+The kill runs on a global-queue thread because it waits out a bounded grace before
+SIGKILL and `cancel()` is called from the main actor; bounded is what separates it from
+the detached drains above.
+
 Pick a deadline from `ProcessRunner.Timeout` rather than inlining a number:
 `local` for reads and ref-level writes, `network` for anything reaching a remote,
 `userCommand` for work whose size the user controls, `install` for package
@@ -108,10 +118,17 @@ add` checks out a whole tree and goes through `Git.Operations.runOnWholeTree`. G
 a GUI app has no terminal on which to answer a credential prompt, so the prompt
 is itself a hang.
 
-**Three** sites are exempt and say so where they spawn: `BareRepoClone.run`,
-`QuickAction.Runner.runShellCommand` and `Whiteboard.Capture.run`. All three run
-work with no honest deadline and all three give the user a cancel instead. If you
-add a fourth, it needs the same two properties and the same comment.
+**Three** sites are exempt from a deadline and say so where they spawn:
+`BareRepoClone.run`, `QuickAction.Runner.runShellCommand` and `Whiteboard.Capture.run`.
+All three run work with no honest deadline and all three give the user a cancel
+instead. If you add a fourth, it needs the same two properties and the same comment.
+**Exempt from the deadline is not exempt from the drain.** `runShellCommand` spawns
+through `capture` with `timeout: .infinity` and a `Cancellation`, on a global-queue
+thread: its child is `claude -p`, which starts MCP servers that hold the pipe after
+it exits, and the hand-rolled `readDataToEndOfFile` + `waitUntilExit` it used parked a
+thread until they chose to exit while its cancel `terminate()`d a shell already
+reaped. Its `Cancellation` is created on the main actor before the spawn, so a cancel
+pressed at once is not lost to the task that used to assign the handle.
 
 The third is the one whose cancel is **in band**, and it is worth reading before
 concluding that any long-running child qualifies. `screencapture -i` blocks until

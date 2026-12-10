@@ -2,6 +2,7 @@
 // ABOUTME: Surfaces are stubbed; the wrapper's two state files are real, because they are the evidence.
 
 @testable import Atelier
+import os
 import XCTest
 
 /// Stands in for `TerminalSurfaceCache`. Records what it was asked to start so a
@@ -80,6 +81,21 @@ final class VerificationRunnerTests: XCTestCase {
             projectDirectory: projectDirectory.path,
             defaultBranch: "main",
             slot: nil,
+            // Built here rather than awaited from `startInputs`, so the many
+            // synchronous tests stay synchronous. The stamp matches
+            // `makeRunner`'s fingerprint.
+            inputs: Verification.Runner.StartInputs(
+                stamp: "head|1|digest",
+                environment: ProcessCompose.PhaseEnvironment.variables(
+                    workstreamID: workstreamID,
+                    projectName: "app",
+                    workstreamName: "wry-amber-lexer",
+                    projectDirectory: projectDirectory.path,
+                    worktreePath: worktree.path,
+                    defaultBranch: "main",
+                    slot: nil
+                )
+            ),
             checks: checks
         )
     }
@@ -153,6 +169,91 @@ final class VerificationRunnerTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
         }
         return false
+    }
+
+    // MARK: - Off the main actor
+
+    /// `start` is `@MainActor` and was handed only names, so it computed the
+    /// stamp itself — `Git.Operations.diffFingerprint`, four git spawns at the
+    /// 60s tier — on the main thread, inside a button handler. The stamp and the
+    /// environment are now computed by `startInputs`, off the actor, and `start`
+    /// only consumes them.
+    func test_theFingerprintIsComputedOffTheMainThread() async throws {
+        try writeConfig()
+        let host = StubSurfaceHost()
+        let onMain = OSAllocatedUnfairLock(initialState: [Bool]())
+        let runner = Verification.Runner(
+            fingerprint: { _, _ in
+                onMain.withLock { $0.append(Thread.isMainThread) }
+                return "head|1|digest"
+            },
+            pollInterval: .milliseconds(10)
+        )
+        runner.attach(surfaces: host)
+
+        let inputs = await runner.startInputs(
+            workstreamID: workstreamID,
+            projectName: "app",
+            workstreamName: "wry-amber-lexer",
+            worktreePath: worktree.path,
+            projectDirectory: projectDirectory.path,
+            defaultBranch: "main",
+            slot: 3
+        )
+        try runner.start(
+            workstreamID: workstreamID,
+            projectName: "app",
+            workstreamName: "wry-amber-lexer",
+            worktreePath: worktree.path,
+            projectDirectory: projectDirectory.path,
+            defaultBranch: "main",
+            slot: 3,
+            inputs: inputs,
+            checks: ["rspec"]
+        )
+
+        XCTAssertEqual(onMain.withLock { $0 }, [false], "the fingerprint ran once, and not on the main thread")
+        XCTAssertEqual(host.started.first?.environment["ATELIER_SLOT"], "3", "start used the environment it was handed")
+    }
+
+    /// Callers await `startInputs` — four git spawns and a port probe —
+    /// before the synchronous `start`. A request `start` would refuse anyway
+    /// (an unknown name, a check already running, no config) waited out that
+    /// whole fingerprint first; an agent's typo came back seconds late.
+    /// `preflight` asks `start`'s questions up front, with no git at all.
+    func test_preflight_refusesAnUnknownCheckWithoutTakingAFingerprint() throws {
+        try writeConfig()
+        let fingerprints = OSAllocatedUnfairLock(initialState: 0)
+        let runner = Verification.Runner(
+            fingerprint: { _, _ in
+                fingerprints.withLock { $0 += 1 }
+                return "head|1|digest"
+            },
+            pollInterval: .milliseconds(10)
+        )
+        runner.attach(surfaces: StubSurfaceHost())
+
+        XCTAssertThrowsError(try runner.preflight(
+            workstreamID: workstreamID, projectDirectory: projectDirectory.path, checks: ["rspce"]
+        )) { error in
+            guard case Verification.Runner.Failure.unknownChecks(["rspce"], _) = error else {
+                return XCTFail("expected unknownChecks, got \(error)")
+            }
+        }
+        XCTAssertEqual(fingerprints.withLock { $0 }, 0)
+    }
+
+    func test_preflight_refusesACheckThatIsAlreadyRunning() throws {
+        try writeConfig()
+        let runner = makeRunner(StubSurfaceHost())
+        try start(runner, checks: ["rspec"])
+
+        XCTAssertThrowsError(try runner.preflight(
+            workstreamID: workstreamID, projectDirectory: projectDirectory.path, checks: ["rspec"]
+        ))
+        XCTAssertNoThrow(try runner.preflight(
+            workstreamID: workstreamID, projectDirectory: projectDirectory.path, checks: ["rubocop"]
+        ))
     }
 
     // MARK: - Refusals

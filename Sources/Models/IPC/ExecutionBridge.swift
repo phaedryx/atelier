@@ -171,7 +171,8 @@ extension IPC {
             session.start(context)
             return ExecutionStart(
                 started: scope ?? [],
-                isReclaimingSocket: session.isReclaimingSocket
+                isReclaimingSocket: session.isReclaimingSocket,
+                prepareWarning: resolved.prepareWarning
             )
         }
 

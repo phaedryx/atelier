@@ -320,6 +320,14 @@ final class ExecutionBridgeTests: XCTestCase {
         XCTAssertTrue(start.started.isEmpty)
     }
 
+    func test_start_carriesTheResolutionsPrepareWarning() async throws {
+        var resolution = resolution(plan: .literal("bin/dev"))
+        resolution.prepareWarning = "If migrate fails, Start runs execute anyway."
+        let bridge = bridge(session: session(), resolution: resolution)
+        let start = try await bridge.startExecution(in: workstreamID, processes: [])
+        XCTAssertEqual(start.prepareWarning, "If migrate fails, Start runs execute anyway.")
+    }
+
     // MARK: - The socket-backed refusals
 
     func test_perProcessControl_refusesWhenNothingIsRunning() async {

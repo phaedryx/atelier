@@ -340,12 +340,32 @@ struct VerificationTabView: View {
     /// `start` itself stays synchronous, which is deliberate: `IPC.VerificationRunnerBridge`
     /// documents that nothing may `await` between `start` returning and its
     /// `onFinish` being registered, and making `start` async would open exactly
-    /// that window. Only the value it is *handed* is resolved asynchronously, and
-    /// the `Task` hop is why `startError` is cleared before it rather than after.
+    /// that window. Only the values it is *handed* — the branch, and the stamp and
+    /// environment from `startInputs` — are resolved asynchronously, and the `Task`
+    /// hop is why `startError` is cleared before it rather than after.
     private func run(_ name: String) {
         startError = nil
+        // `start`'s refusals first, so a press that will be refused says so at
+        // once rather than after the fingerprint. See `Runner.preflight`.
+        do {
+            try runner.preflight(workstreamID: workstreamID, projectDirectory: projectDirectory, checks: [name])
+        } catch {
+            startError = error.localizedDescription
+            return
+        }
         Task { @MainActor in
             let defaultBranch = await appEnv.defaultBranch(for: projectDirectory)
+            // The git fingerprint and the environment, off the main actor. See
+            // `Runner.startInputs`.
+            let inputs = await runner.startInputs(
+                workstreamID: workstreamID,
+                projectName: projectName,
+                workstreamName: workstreamName,
+                worktreePath: worktreePath,
+                projectDirectory: projectDirectory,
+                defaultBranch: defaultBranch,
+                slot: slot
+            )
             do {
                 try runner.start(
                     workstreamID: workstreamID,
@@ -355,6 +375,7 @@ struct VerificationTabView: View {
                     projectDirectory: projectDirectory,
                     defaultBranch: defaultBranch,
                     slot: slot,
+                    inputs: inputs,
                     checks: [name]
                 )
                 // A check that has just started has nothing to show yet, but the

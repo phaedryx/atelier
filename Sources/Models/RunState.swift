@@ -32,6 +32,32 @@ extension RunState {
         let detectedPorts: [Int]
         let selectedPort: Int?
         let startedAt: Date
+        /// The port-shaped variables this run was started with (`portValues`),
+        /// so a re-resolution while it is live keeps each name on the number
+        /// the running stack actually has — see `ProcessCompose.PortPlan.resolve`.
+        /// Optional because a snapshot from an older `atelier-run` lacks it.
+        var environmentPorts: [String: Int]?
+    }
+}
+
+extension RunState {
+    /// The variables in `environment` that could be a port: an uppercase
+    /// identifier whose value is a whole number in the unprivileged range.
+    ///
+    /// `atelier-run` cannot tell which variables `ports.yaml` declared — it
+    /// compiles three model files and no config parser — so it records every
+    /// port-shaped one and the app looks up only the names it declared. The
+    /// filter is what keeps the rest of the environment, which carries far more
+    /// than ports, out of a cache file.
+    static func portValues(in environment: [String: String]) -> [String: Int] {
+        environment.reduce(into: [:]) { ports, entry in
+            guard let first = entry.key.unicodeScalars.first,
+                  first == "_" || ("A" ... "Z").contains(first),
+                  entry.key.unicodeScalars.allSatisfy({ $0 == "_" || ("A" ... "Z").contains($0) || ("0" ... "9").contains($0) }),
+                  let port = Int(entry.value), (1024 ... 65535).contains(port)
+            else { return }
+            ports[entry.key] = port
+        }
     }
 }
 
@@ -147,6 +173,21 @@ extension RunState {
 
         static func remove(for workstreamID: UUID) {
             try? FileManager.default.removeItem(at: fileURL(for: workstreamID))
+        }
+
+        /// Removes the snapshot only when it still belongs to `pid`.
+        ///
+        /// For `atelier-run`'s monitor, which removes the file when its command
+        /// exits. A Restart launches the next run before the old monitor's
+        /// 0.5s poll notices the old command is gone, so the file may already
+        /// hold the *new* run's snapshot by then — and an unconditional remove
+        /// deleted a live run's state. A file that cannot be read is left too:
+        /// it is not provably this run's. The read-then-remove is not atomic,
+        /// but the window is a single file read against a write that happens at
+        /// most once a second.
+        static func remove(for workstreamID: UUID, ifOwnedBy pid: Int32) {
+            guard load(for: workstreamID)?.pid == pid else { return }
+            remove(for: workstreamID)
         }
 
         static func isProcessRunning(pid: Int32) -> Bool {

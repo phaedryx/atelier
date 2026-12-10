@@ -801,7 +801,9 @@ the app. The process table's polling (`TerminalContainerView.syncProcessPolling`
 design, so notices would mean a second per-workstream polling lifecycle *plus* a definition of
 "finished" for a server that is meant to stay up. Agents poll `list_processes`, and
 `start_execution`'s answer says so in as many words — an agent that waits for a notice waits for
-the rest of the session.
+the rest of the session. The same answer carries `Resolution.prepareWarning` when it is set
+(`ExecutionStart.prepareWarning`): an agent never sees the Execution tab that shows it, and a
+prepare that cannot halt execute is exactly what makes "web is up" a misleading poll result.
 
 **`IPC.ExecutionBridge` carries two guards `ProcessCompose.RunSession` does not, and they must not
 move into it.** `RunSession.start` opens with `guard !isReclaimingSocket else { return }` and

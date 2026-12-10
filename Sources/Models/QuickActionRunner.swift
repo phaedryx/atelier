@@ -114,7 +114,10 @@ extension QuickAction {
         @Published var state: QuickAction.State = .idle
         @Published var log: [QuickAction.LogEntry] = []
         var onSuccess: ((QuickAction) -> Void)?
-        private var runningProcess: Process?
+        /// The running shell command's handle, set **synchronously** in
+        /// `runShellCommand` before anything is spawned, so a `cancel()` that
+        /// lands before the spawn is honoured rather than lost.
+        private var runningCancellation: ProcessRunner.Cancellation?
         private var dismissWork: DispatchWorkItem?
 
         func run(
@@ -169,7 +172,10 @@ extension QuickAction {
             }
 
             var args: [String] = []
-            args.append(claudePath)
+            // Quoted: this line is parsed by the user's login shell, and a
+            // path with a space — `~/Library/Application Support/...` — split
+            // into two words.
+            args.append(CommandBuilder.shellQuote(claudePath))
             args.append("-p")
             args.append(CommandBuilder.shellQuote(prompt))
             args.append("--output-format")
@@ -196,7 +202,6 @@ extension QuickAction {
                 let result = Git.Operations.pushCurrentBranch(at: dir)
                 await MainActor.run {
                     self.updateLog(output: result.output, exitCode: result.success ? 0 : 1)
-                    self.runningProcess = nil
                     self.state = result.success ? .succeeded(.push) : .failed(.push)
                     if result.success {
                         self.onSuccess?(.push)
@@ -217,7 +222,7 @@ extension QuickAction {
             let branch = branchName
             Task.detached {
                 // Bounded, unlike `runShellCommand` below: this one never registers a
-                // `runningProcess`, so `cancel()` cannot reach it and a stalled `gh`
+                // `runningCancellation`, so `cancel()` cannot reach it and a stalled `gh`
                 // would leave the action spinning forever.
                 let success: Bool
                 let output: String
@@ -237,7 +242,6 @@ extension QuickAction {
                 }
                 await MainActor.run {
                     self.updateLog(output: output, exitCode: success ? 0 : 1)
-                    self.runningProcess = nil
                     self.state = success ? .succeeded(.closePR) : .failed(.closePR)
                     if success {
                         self.onSuccess?(.closePR)
@@ -265,50 +269,66 @@ extension QuickAction {
             logger.info("Quick action \(actionRaw) starting in \(dir)")
             logger.info("Command: \(fullCommand)")
 
-            // Deliberately not `ProcessRunner`: this runs the user's own command,
-            // which has no honest deadline, and it registers `runningProcess` so
-            // `cancel()` can stop it — cancellation the user drives beats a guess.
+            // Exempt from a *deadline*: this runs the user's own command, which
+            // has no honest one, and the user drives the cancel instead. It still
+            // goes through `ProcessRunner.capture`, for the drain and the
+            // cancellation. The old drain — `readDataToEndOfFile` in a detached
+            // task plus `waitUntilExit` — parked a thread for as long as any
+            // grandchild held the pipe (`claude -p` starts MCP servers), and
+            // `cancel()` could only `terminate()` the already-reaped shell.
+            // `Cancellation.cancel` signals the process group, which reaches them.
+            //
+            // The cancellation is registered here, on the main actor, before the
+            // spawn: assigning the `Process` from inside the task left a window in
+            // which `cancel()` saw nil and the command ran to completion.
+            let cancellation = ProcessRunner.Cancellation()
+            runningCancellation = cancellation
+
             Task.detached {
-                let process = Process()
-                let pipe = Pipe()
-                process.executableURL = URL(fileURLWithPath: shell)
-                process.arguments = arguments
-                process.currentDirectoryURL = URL(fileURLWithPath: dir)
-                process.standardOutput = pipe
-                process.standardError = pipe
+                // `capture` blocks its calling thread for the child's whole life,
+                // so it runs on a global-queue thread rather than the cooperative
+                // pool (`docs/agents/processes.md`).
+                let result: ProcessRunner.Output? = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        continuation.resume(returning: ProcessRunner.capture(
+                            executable: shell,
+                            arguments: arguments,
+                            currentDirectory: URL(fileURLWithPath: dir),
+                            timeout: .infinity,
+                            cancellation: cancellation
+                        ))
+                    }
+                }
 
                 let success: Bool
                 let output: String
                 let exitCode: Int32
-                do {
-                    try process.run()
-                    await MainActor.run { self.runningProcess = process }
-                    // Drain the pipe while the child is still running. stdout and
-                    // stderr share one pipe, so waiting on exit first deadlocks as
-                    // soon as the child outgrows the ~64KB buffer — reachable for
-                    // `claude -p --output-format json` on a large diff, since the
-                    // JSON embeds the whole assistant reply.
-                    let handle = pipe.fileHandleForReading
-                    let reader = Task.detached { handle.readDataToEndOfFile() }
-                    process.waitUntilExit()
-                    let data = await reader.value
-                    output = String(data: data, encoding: .utf8) ?? ""
-                    exitCode = process.terminationStatus
-                    success = Self.parseSuccess(output: output, exitCode: exitCode)
-                } catch {
-                    output = "Failed to launch: \(error.localizedDescription)"
+                if let result {
+                    let stdout = String(data: result.stdout, encoding: .utf8) ?? ""
+                    let stderr = result.stderrText
+                    output = stderr.isEmpty ? stdout : stdout + (stdout.hasSuffix("\n") || stdout.isEmpty ? "" : "\n") + stderr
+                    exitCode = result.status
+                    // stdout alone: it is where `--output-format json` writes, and
+                    // stderr noise would make the JSON unparseable.
+                    success = !cancellation.cancelled && Self.parseSuccess(output: stdout, exitCode: exitCode)
+                } else if cancellation.cancelled {
+                    // Cancelled before anything was spawned.
+                    output = NSLocalizedString("Cancelled.", comment: "Quick action log: cancelled before it started")
+                    exitCode = 1
                     success = false
-                    // Deliberately not `process.terminationStatus`. Reading it on
-                    // a `Process` that never launched raises
-                    // `NSInvalidArgumentException: task not launched` — an
-                    // Objective-C exception Swift cannot catch, so it takes the
-                    // whole app down rather than landing in this block. It was
-                    // read below, outside the `do`, so every failed launch
-                    // crashed Atelier: a `$SHELL` naming an uninstalled fish, or
-                    // a Homebrew shell moved by an upgrade, was enough.
+                } else {
+                    // With no deadline, nil from `capture` is a launch failure.
+                    // Never read a status off a `Process` that did not launch: that
+                    // raises an Objective-C exception Swift cannot catch, which is
+                    // how a `$SHELL` naming an uninstalled fish crashed the app.
                     // 1 is what `fail` reports for the other failure that never
                     // spawns anything.
+                    output = String(
+                        format: NSLocalizedString("Failed to launch: %@", comment: "Quick action log: the shell could not be started. %@ is its path."),
+                        shell
+                    )
                     exitCode = 1
+                    success = false
                 }
 
                 await MainActor.run {
@@ -316,7 +336,13 @@ extension QuickAction {
                         self.log[idx].output = output
                         self.log[idx].exitCode = exitCode
                     }
-                    self.runningProcess = nil
+                    // A run that is no longer current — cancelled, which clears
+                    // the handle, or superseded by the next press — keeps its log
+                    // entry and leaves `state` alone. Its completion still lands
+                    // after a cancel, and setting `state` here overwrote the next
+                    // action's `.running` with this one's `.failed`.
+                    guard self.runningCancellation === cancellation else { return }
+                    self.runningCancellation = nil
                     self.state = success ? .succeeded(action) : .failed(action)
                     if success {
                         self.onSuccess?(action)
@@ -345,8 +371,8 @@ extension QuickAction {
         }
 
         func cancel() {
-            runningProcess?.terminate()
-            runningProcess = nil
+            runningCancellation?.cancel()
+            runningCancellation = nil
             state = .idle
         }
 

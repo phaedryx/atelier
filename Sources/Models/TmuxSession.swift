@@ -93,6 +93,7 @@ enum TmuxSession {
         let socket = shellEscape(socketName)
         let conf = shellEscape(configPath)
         let escaped = shellEscape(sessionName)
+        let tmux = CommandBuilder.shellQuote(tmuxPath)
 
         // Both halves escaped. The key was not, and keys come from
         // `ports.yaml` — repository content in an ordinary clone — so a name
@@ -105,7 +106,7 @@ enum TmuxSession {
             .joined(separator: " ")
 
         // Build the tmux new-session command
-        var tmuxCmd = "\(tmuxPath) -L \(socket) -f \(conf) new-session -A -s \(escaped)"
+        var tmuxCmd = "\(tmux) -L \(socket) -f \(conf) new-session -A -s \(escaped)"
         if !envFlags.isEmpty {
             tmuxCmd += " \(envFlags)"
         }
@@ -130,7 +131,10 @@ enum TmuxSession {
             ? CommandBuilder.shellQuote(innerCmd, forShell: shell)
             : shellEscape(innerCmd)
         let shCmd = "exec sh -c \(shArgQuote)"
-        return "\(shell) -lic \(CommandBuilder.shellQuote(shCmd))"
+        // The shell path is quoted too, and POSIX-quoted, for the same reason
+        // as its argument: bash reads it. Both it and `tmuxPath` are resolved
+        // paths that can contain a space.
+        return "\(CommandBuilder.shellQuote(shell)) -lic \(CommandBuilder.shellQuote(shCmd))"
     }
 
     /// Kill a tmux session by name.
@@ -215,8 +219,9 @@ enum TmuxSession {
         let socket = shellEscape(socketName)
         let conf = shellEscape(configPath)
         let logFile = shellEscape(stderrLogPath)
-        let startServer = "\(tmuxPath) -L \(socket) -f \(conf) start-server 2>>\(logFile) || true"
-        let sourceFile = "\(tmuxPath) -L \(socket) source-file \(conf) 2>>\(logFile)"
+        let tmux = CommandBuilder.shellQuote(tmuxPath)
+        let startServer = "\(tmux) -L \(socket) -f \(conf) start-server 2>>\(logFile) || true"
+        let sourceFile = "\(tmux) -L \(socket) source-file \(conf) 2>>\(logFile)"
         return "\(startServer); \(sourceFile)"
     }
 }

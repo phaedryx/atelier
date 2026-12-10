@@ -152,6 +152,19 @@ below:
 | `execute` | the long-lived stack, attached to a terminal surface and a process table | yes |
 | `dispose` | once, at archive (`Workstream.Archiver.runDispose`) | no |
 
+**`&&` stops execute only if `up -n prepare` exits non-zero, and by default it does not.**
+process-compose exits 0 whatever its processes did unless each one opts into
+`availability.restart: exit_on_failure` (or `exit_on_end`, which also ends the run on
+success) — measured against v1.124.0: a prepare process that `exit 3`s leaves `up` exiting 0,
+and with `exit_on_failure` it exits 3. Atelier does not rewrite the user's config to add the
+policy. The seeded template's prepare example carries it, and
+`Resolution.prepareWarning` (from `Config.processesThatCannotHaltOnFailure`) names every
+prepare process without it in the Execution tab, under Start, and `start_execution`'s answer
+carries the same sentence for an agent, which never sees that tab. Running prepare headless through
+`PhaseExecutor` instead — which reads real exit codes over `--keep-project` — would close this
+without the user's cooperation, but it moves prepare's output out of the run surface and is a
+design change, not a fix; it was proposed rather than made.
+
 `prepare` is chained only when `namespacePresence` says `.present` — never on `.unknown`.
 process-compose does not exit when told to run an empty namespace, it idles forever, so
 chaining `up -n prepare` for a namespace that turns out not to exist hangs Start with no output.
@@ -412,7 +425,11 @@ update has been applied" something the method can wait for.
 **A purge cancels through `ProcessRunner.Cancellation`.** `Archiver.purge` calls
 `Initialization.Runner.cancel`, which terminates the running step's process *group* —
 `ProcessRunner`'s own kill, so a step that backgrounded a server goes with it — making
-`capture` return and the loop finish as `.cancelled`. The poll watches for the
+`capture` return and the loop finish as `.cancelled`. **That holds after the step's shell
+has already exited**: `Cancellation.cancel` keys the group kill on the pid, not on
+`isRunning`. It used to return early for a reaped leader, so `server &` — shell gone, server
+holding the pipe — kept `capture` waiting out `Timeout.install`, this poll gave up at 30s, and
+the archive removed the worktree under a live server. The poll watches for the
 `Cancellation` it fired leaving `running`, which `run`'s `defer` clears, so it observes the
 real end of the work rather than the signal, and it is bounded at 30s because a step wedged
 past SIGKILL must not block an archive forever.
@@ -680,9 +697,41 @@ ports:
 `assigned` port starts from `Port.Allocator.port(for:salt:)` — the same DJB2 hash that produces
 `ATELIER_PORT`, salted with the variable's name — then walks forward past anything already
 claimed in this pass or already bound. Deterministic-first matters: a port that changed every
-run would break bookmarks, OAuth redirect URIs, and CORS allowlists. The probe only covers the
-common case; nothing can close the window between checking a port and a child binding it. A
+run would break bookmarks, OAuth redirect URIs, and CORS allowlists. The probe binds the
+wildcard address of **both** families, because IPv4 and IPv6 are separate port namespaces: an
+IPv4-only probe read a `[::1]`-only listener — Node 17+ binding `localhost`, so Vite — as free.
+The probe only covers the common case; nothing can close the window between checking a port and
+a child binding it. A
 `fixed` port is that number everywhere, for values registered off the machine.
+
+**While the workstream's own run is live, each name keeps the value that run was started
+with.** The plan is re-resolved on every workspace visit (`RunSession.refreshPortPlan`) and every
+`PhaseEnvironment.variables` call — verification, agent spawn, new tabs — usually while the stack
+it was resolved for is up. The probe then met the workstream's own server on its own port, read
+it as bound, and walked on: `WEB_PORT` named port+1 for the browser, every new tab and every
+check, with the real server still on port. The IPv6 probe made this urgent rather than
+occasional: before it, a Vite server on `[::1]` read as free and so never moved its own port.
+
+`atelier-run` records the port-shaped variables of its own environment in its snapshot
+(`RunState.portValues` → `Snapshot.environmentPorts`) — every uppercase identifier with a value
+in 1024–65535, because it compiles no config parser and cannot tell which names `ports.yaml`
+declared; the filter is what keeps the rest of the environment out of a cache file.
+`PortPlan.resolve` takes those values as `livePorts` (`PhaseEnvironment.liveRunPorts`), with no
+default, and an assigned name present there keeps its value unless a `fixed:` entry now claims
+it. **Per name, not per listener.** The first version treated every port the run was *detected*
+on as free for every name, which handed a port the stack held for something else — an HMR
+socket, a sidecar — to whichever name hashed onto it. A name the run was not started with
+resolves as usual.
+
+Persisting the plan once, the way `ATELIER_SLOT` is persisted, was the other option and was
+rejected: the slot is documented as **the one** piece of allocation state Atelier keeps, and
+ports "stay hashed and stateless" (`WorkstreamSlot.swift`). Persisting would make a port that a
+stranger has since taken impossible to move off without a reset. The snapshot record is not that:
+it lives exactly as long as the run, in a file `atelier-run` already keeps and removes on exit.
+Two residuals are known and left: a run started by an `atelier-run` from before the record has
+no values, so it drifts as before until restarted; and a server that has just stopped can leave
+its port in TIME_WAIT with no `RunState` to claim it, so a visit inside that window (~30s on
+macOS) still moves the plan by one.
 
 At most one entry may set `browser: true`; that port is what the embedded browser opens, and it
 wins over detection — Atelier assigned it, so there is nothing to infer. Entries are sorted by

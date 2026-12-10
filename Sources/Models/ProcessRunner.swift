@@ -33,16 +33,19 @@ private let logger = Logger(subsystem: "atelier", category: "process")
 /// blocked for the child's whole life, so this belongs off the main actor and off
 /// any pool whose width is small enough to matter.
 ///
-/// Three spawn sites deliberately stay outside this type, and say so where they
-/// spawn: `BareRepoClone.run`, `QuickAction.Runner.runShellCommand` and
+/// Three spawn sites are deliberately exempt from a *deadline*, and say so where
+/// they spawn: `BareRepoClone.run`, `QuickAction.Runner.runShellCommand` and
 /// `Whiteboard.Capture.run`. All three run work with no honest deadline — a
 /// clone, the user's own command, or a human dragging a selection — and all
 /// three already offer the better answer, a cancellation the user drives.
-/// The third one's cancel is *in band*: `screencapture -i`'s overlay owns the
-/// screen, so Escape in the system's own UI is the cancel rather than anything
-/// Atelier had to provide. Everything else that spawns a child goes through
-/// here, and a fourth exemption needs the same two properties and the same
-/// comment.
+/// `runShellCommand` still spawns through `capture`, with `timeout: .infinity`
+/// and a `Cancellation`, because its child (`claude -p`) leaves grandchildren
+/// holding the pipe and only this type's drain and group kill cope with that;
+/// the other two spawn their own `Process`. The third one's cancel is *in
+/// band*: `screencapture -i`'s overlay owns the screen, so Escape in the
+/// system's own UI is the cancel rather than anything Atelier had to provide.
+/// Everything else goes through here with a deadline, and a fourth exemption
+/// needs the same two properties and the same comment.
 enum ProcessRunner {
     /// How long to let a terminated child wind down before escalating to SIGKILL.
     private static let terminationGrace: TimeInterval = 2
@@ -101,11 +104,28 @@ enum ProcessRunner {
                 return running
             }
             // `track` registers the process before `run()`, so a cancel landing in
-            // that window sees a `Process` with no PID — `terminate()` on one of
-            // those raises NSInvalidArgumentException. Every launch site re-checks
-            // `cancelled` after `run()`, so nothing is stranded by skipping it here.
-            guard process?.isRunning == true else { return }
-            process?.terminate()
+            // that window sees a `Process` with no PID (0) — `terminate()` on one
+            // of those raises NSInvalidArgumentException. Every launch site
+            // re-checks `cancelled` after `run()`, so nothing is stranded by
+            // skipping it here.
+            //
+            // Keyed on the pid, **not** on `isRunning`. A step shaped like
+            // `server &` exits and is reaped at once while the server it
+            // backgrounded holds the pipe the caller is draining; `isRunning` is
+            // then false, and returning early left the drain waiting until its
+            // deadline — half an hour for an initialization step, which a purge
+            // waiting on this cancel could not afford. The group is the only
+            // handle on that survivor, and `kill` documents why signalling a
+            // reaped leader's group is safe.
+            //
+            // Off the caller's thread because `kill` waits out a grace period
+            // before escalating to SIGKILL, and `cancel()` is called from the
+            // main actor (Clone's Cancel button). The wait is bounded, so this
+            // is not the detached drain `processes.md` forbids.
+            guard let process, process.processIdentifier > 1 else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                ProcessRunner.kill(process)
+            }
         }
 
         /// Returns false when cancellation already happened, so the caller can

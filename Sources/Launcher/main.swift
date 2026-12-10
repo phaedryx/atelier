@@ -87,7 +87,11 @@ private func runMonitor(configuration: Configuration) -> Never {
         selectedPort: nil
     )
 
-    let scanner = PortScanner(pid: commandPID, expectedPort: configuration.expectedPort)
+    let scanner = PortScanner(
+        pid: commandPID,
+        expectedPort: configuration.expectedPort,
+        environmentPorts: configuration.environmentPorts
+    )
     scanner.start(startedAt: configuration.startedAt, workstreamID: configuration.workstreamID)
 
     // Poll until the command process exits.
@@ -103,7 +107,10 @@ private func runMonitor(configuration: Configuration) -> Never {
     // this line runs. A `.stopped` write is therefore unobservable to every consumer and
     // would only race the watcher for nothing. Removing the file is the one signal that
     // is actually read, as "no session".
-    RunState.Store.remove(for: configuration.workstreamID)
+    //
+    // Only if the file is still ours: a Restart's new `atelier-run` may have
+    // written its own snapshot before this poll noticed the old command exit.
+    RunState.Store.remove(for: configuration.workstreamID, ifOwnedBy: commandPID)
     exit(0)
 }
 
@@ -113,7 +120,8 @@ private func writeState(configuration: Configuration, pid: Int32, status: RunSta
         status: status,
         detectedPorts: detectedPorts.sorted(),
         selectedPort: selectedPort,
-        startedAt: configuration.startedAt
+        startedAt: configuration.startedAt,
+        environmentPorts: configuration.environmentPorts
     )
     try? RunState.Store.write(state, for: configuration.workstreamID)
 }
@@ -136,7 +144,11 @@ private final class PortScanner: @unchecked Sendable {
     /// `Port.Detector.refreshState` used to have to guard against itself.
     private var lastWritten: RunState.Snapshot?
 
-    init(pid: Int32, expectedPort: Int?) {
+    /// Constant for the run: the monitor inherits the command's environment.
+    private let environmentPorts: [String: Int]
+
+    init(pid: Int32, expectedPort: Int?, environmentPorts: [String: Int]) {
+        self.environmentPorts = environmentPorts
         self.pid = pid
         tracker = RunState.PortSelectionTracker(expectedPort: expectedPort)
     }
@@ -189,7 +201,8 @@ private final class PortScanner: @unchecked Sendable {
                     status: status,
                     detectedPorts: result.detectedPorts,
                     selectedPort: result.selectedPort,
-                    startedAt: startedAt
+                    startedAt: startedAt,
+                    environmentPorts: environmentPorts
                 )
                 guard state != lastWritten else { return }
                 try? RunState.Store.write(state, for: workstreamID)
@@ -294,6 +307,8 @@ private struct Configuration {
     let workstreamID: UUID
     let command: [String]
     let expectedPort: Int?
+    /// The port values this run was started with. See `RunState.Snapshot.environmentPorts`.
+    let environmentPorts: [String: Int]
     let startedAt: Date
     let monitorMode: Bool
     let monitorPID: Int32?
@@ -349,6 +364,7 @@ private struct Configuration {
         self.monitorPID = monitorPID
         self.workstreamID = workstreamID
         expectedPort = ProcessInfo.processInfo.environment["ATELIER_PORT"].flatMap(Int.init)
+        environmentPorts = RunState.portValues(in: ProcessInfo.processInfo.environment)
         startedAt = Date()
 
         if monitorMode {
