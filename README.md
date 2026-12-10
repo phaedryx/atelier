@@ -10,8 +10,9 @@ This is a personal fork of [Factory Floor](https://github.com/alltuner/factoryfl
 
 ## What a workstream gives you
 
-- **Coding Agent** — a terminal running Claude Code in that worktree, with the
-  agent's state reflected in the sidebar.
+- **Coding Agent** — a terminal running Claude Code in that worktree. The
+  sidebar row shows the agent's state, current activity and context use, plus a
+  card for each running subagent — see [docs/agent-roster.md](docs/agent-roster.md).
 - **Changes** — the branch's diff, with review comments you can leave on a line
   and hand to the agent.
 - **Execution** — the project's dev stack, run through process-compose, with a
@@ -23,11 +24,22 @@ This is a personal fork of [Factory Floor](https://github.com/alltuner/factoryfl
   from, if there is one.
 - Terminals, editors (Monaco) and browser tabs, opened as you need them.
 
-Atelier gives each Coding Agent an MCP server over which it can act on its own
+Turn on **Agent messaging** (Settings → Coding Agent; off by default) and each
+Coding Agent gets an MCP server, `atelier-ipc`, over which it can act on its own
 workstream — open tabs, read your review comments, start the stack, run a check,
-draw on the whiteboard. Turn on **Agent messaging** (Settings → Coding Agent) and
-agents in different workstreams can find each other and exchange messages too. A
+draw on the whiteboard — start more agents, either a second agent tab on the same
+branch (Claude Code, or Cursor CLI's `cursor-agent`) or a new workstream with its
+own branch, and find, message and hand work to agents in other workstreams. A
 command palette (⌘⇧P) reaches everything above.
+
+Right-click a workstream in the sidebar to rename it, give it a color **group**
+(agents can see and filter by it), **Remove** it (⌘⇧W) — its terminals and agent are
+stopped, the worktree stays on disk — or **Purge** it, which also deletes the
+worktree and its local branch.
+
+**Shortcut** (Settings → Integrations): with an API token saved, each project
+row gets a button that creates a workstream from a Shortcut story, named by the
+story's branch name or a pattern of your own, and the Info tab carries the story.
 
 ## Install
 
@@ -43,12 +55,41 @@ xattr -dr com.apple.quarantine /Applications/Atelier.app
 There is no in-app updater and no release polling: upgrading means downloading a
 newer DMG, or building one.
 
+## Dependencies
+
+To run Atelier you need macOS 14 or later, plus these command-line tools.
+Atelier finds them on its own; Settings → Environment → **Detected Tools** shows
+what it found.
+
+| Tool | Needed for |
+|------|------------|
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) (`claude`) | The Coding Agent |
+| `git` | Worktrees, branches, the Changes tab |
+| [process-compose](https://f1bonacc1.github.io/process-compose/installation/) | Execution: `prepare`, `execute` and `dispose` |
+| [`gh`](https://cli.github.com), signed in with `gh auth login` | Pull request status and other GitHub details |
+| `tmux` *(optional)* | **Tmux Mode**, which keeps Coding Agent sessions alive across app restarts |
+| [Cursor CLI](https://cursor.com/cli) (`cursor-agent`) *(optional)* | Agent tabs that run Cursor instead of Claude Code |
+
+To build Atelier from source you also need:
+
+| Tool | Used by |
+|------|---------|
+| Xcode 16+ | The build |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) | Generates `Atelier.xcodeproj` from `project.yml` |
+| [Zig](https://ziglang.org) 0.17.x | Building the ghostty xcframework, once |
+| [Bun](https://bun.sh) | Building the Monaco editor bundle (`editor/`) |
+| [uv](https://docs.astral.sh/uv/) *(optional)* | Installing the prek pre-commit hooks |
+
+The Swift package dependencies, [swift-cmark](https://github.com/swiftlang/swift-cmark)
+and [Yams](https://github.com/jpsim/Yams), are pinned in `project.yml`, and Xcode
+fetches them for you. [ghostty](https://github.com/ghostty-org/ghostty) is a git
+submodule pinned to v1.4.0.
+
 ## Build from source
 
-macOS 14+, Xcode 16+, and
-[XcodeGen](https://github.com/yonaskolb/XcodeGen). One command does the first-time
-setup — ghostty submodule, the Monaco bundle, prek hooks, `xcodegen generate` and
-a debug build:
+Once the tools above are installed, one command does the first-time setup: the
+ghostty submodule, the Monaco bundle, prek hooks, `xcodegen generate` and a
+debug build.
 
 ```console
 ./scripts/setup.sh
@@ -124,7 +165,7 @@ The three namespaces in the execution file:
 |-----------|--------------|
 | `prepare` | Before every Start, to completion; a failure stops `execute` |
 | `execute` | The long-lived stack, shown in the Execution tab's process table |
-| `dispose` | Once, when a workstream is archived |
+| `dispose` | Once, when a workstream is purged |
 
 Atelier runs the execution file through
 [process-compose](https://f1bonacc1.github.io/process-compose/), which is a
@@ -170,7 +211,7 @@ from.
 | ⌘↑ / ⌘↓ | Cycle projects |
 | ⌘0 | Back to project |
 | ⌘⇧R | Rename workstream |
-| ⌘⇧W | Archive workstream |
+| ⌘⇧W | Remove workstream |
 | ⌘⇧↩ | Start / Rerun |
 | ⌘P | Find file (editor) |
 | ⌘S / ⌘⇧S | Save / Save As (editor) |
