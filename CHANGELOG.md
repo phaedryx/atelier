@@ -4,7 +4,17 @@ Atelier was forked from [Factory Floor](https://github.com/alltuner/factoryfloor
 at v0.1.79. Everything below that release is Factory Floor's history; those links
 point at the upstream repository.
 
-## Unreleased
+## [0.3.0](https://github.com/phaedryx/atelier/compare/v0.2.7...v0.3.0) (2026-12-10)
+
+### ⚠ BREAKING CHANGES
+
+* **ipc:** a full inbox now refuses a new message instead of evicting the
+  oldest. `send_message` fails with the reason and `broadcast` names the full
+  inboxes, because eviction answered "Delivered" for a message that was then
+  dropped. `receive_messages` returns at most 64KB per call and reports how many
+  are still waiting (#247).
+* **ghostty:** every `.shared/` build of the xcframework must be rebuilt for
+  v1.4.0; see Build System below (#242).
 
 ### Features
 
@@ -42,6 +52,57 @@ point at the upstream repository.
   id in place and an `ATELIER_GROUP` variable would be stale after the first
   recolor. A stored name this build does not know decodes to no group rather than
   dropping the workstream.
+* **slot:** every workstream gets `ATELIER_SLOT`, a dense per-project integer
+  starting at 1, exported wherever the `ports.yaml` names are. It is allocated
+  once and stored, not hashed like ports, and stays held while the worktree
+  directory exists, so a removed workstream's still-running stack keeps it
+  (#236).
+* **workstream:** open a worktree or project directory in an installed external
+  editor or terminal from the sidebar, overview, menu bar, palette and Info tab,
+  with an "Open With" submenu that remembers the app picked (#237).
+* **ipc:** `open_agent_tab` can start a Cursor CLI agent (`agent: "cursor"`,
+  optional `model`), wired into `atelier-ipc` through a per-workstream plugin
+  directory. A spawned agent of either kind gets its own peer name and is told
+  which peer started it (#238).
+* **agent:** Settings › Coding Agent can pass
+  `--dangerously-load-development-channels` with a list of channels to the
+  Coding Agent tab (#244).
+* **sidebar:** workstream rows no longer show a remove button on hover — it
+  took over the status marker's slot. Remove from the context menu (#250).
+* **ui:** ⌘⇧W is called "Remove Workstream" everywhere; the menu, palette and
+  Help said "Archive" (#253).
+
+### Bug Fixes
+
+* **process-compose:** decode a process's `namespace` as a string or an array.
+  v1.124.0 changed it, every `/processes` response failed to decode, and every
+  dispose phase ran to its deadline (#240).
+* **ui:** the tab bar's trailing icons are larger and brighter; they read as
+  disabled (#245).
+* **security:** an agent can no longer give a workstream it creates more
+  permissions than its own, and terminal clipboard reads go back through
+  ghostty's `clipboard-read` policy. IPC: the helper re-registers after
+  Atelier restarts, concurrent `start_execution` calls produce one run, list
+  arguments split on commas only, and closing a tab releases its task claims
+  (#247).
+* **purge:** the "unpushed commits" warning no longer fires on every untouched
+  workstream, purge deletes only a branch Atelier created, a workstream that
+  fails to load is no longer erased on the next save, and tmux sessions are
+  keyed by workstream id so a rename no longer strands the agent (#248).
+* **whiteboard:** moving a connected arrow is refused, concurrent writes to one
+  board are serialised, a crashed page reloads from disk, and pending edits are
+  saved on quit (#249).
+* **execution:** a failing `prepare` step stops `execute` (the template sets
+  `exit_on_failure`, and the Execution tab warns where it is missing); the
+  free-port check probes IPv6; a live run's port variables keep their values;
+  cancelling reaches the whole process group (#251).
+* **ui:** app shortcuts no longer act behind sheets, the palette or a text field
+  being edited — ⌘W in the New Workstream sheet closed the tab behind it — and a
+  terminal takes the keyboard only when attached, not on every redraw (#254).
+* **hooks:** dead hook paths are repaired, settings files are written only when
+  they change, a second agent in the worktree no longer drives the Coding
+  Agent's row, an interrupted turn ends, and the listener refuses browser
+  requests. A per-launch token is sent but not yet required (#255).
 
 ### Build System
 
@@ -67,6 +128,12 @@ point at the upstream repository.
   xcframework declares; CI's old check tested only that directories existed and
   passed over a slice the linker then could not use. Every `.shared/` must be rebuilt: an artifact built from v1.3.1 has no
   `libghostty-internal.a` and the link fails.
+* **tests:** concurrent runs in different worktrees no longer share caches,
+  sockets or settings, and the suite ignores the developer's git config (#246).
+
+### Documentation
+
+* **readme:** brought up to date with `main` (#252).
 
 ## [0.2.7](https://github.com/phaedryx/atelier/compare/v0.2.6...v0.2.7) (2026-09-27)
 
