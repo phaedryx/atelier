@@ -120,6 +120,12 @@ extension Whisper {
         /// The take is a second take in the client: an error in it returns to
         /// the text being edited instead of clearing it.
         private var errorRestoresEditing = false
+        /// While a failed second take's error shows: the editing state it
+        /// returns to. Kept here, not only in the clear timer, so a hold that
+        /// arrives inside the error window can pick it up.
+        private var pendingRestore: (text: String, target: Target?)?
+        /// The reason behind the error phase now showing, if one is.
+        private var shownError: ErrorReason?
 
         private var prepareTask: Task<Void, Never>?
         private var endTask: Task<Void, Never>?
@@ -151,7 +157,7 @@ extension Whisper {
 
         // MARK: - WhisperHoldHandling
 
-        func holdBegan(target newTarget: Target) {
+        func holdBegan(target requested: Target) {
             // A hold while the previous take is still ending (tail grace or the
             // final pass) is ignored: the old take finishes and delivers as
             // normal. Cancelling it would throw away speech the user just gave,
@@ -165,12 +171,32 @@ extension Whisper {
             guard !takeActive else { return }
             clearTask?.cancel()
             clearTask = nil
+            var newTarget = requested
+            var resumesEditing = phase == .editing
             if case .error = phase {
-                text = ""
-                target = nil
+                if let restore = pendingRestore {
+                    // A retry inside a failed append take's error window: the
+                    // edit it would have returned to is applied first, and the
+                    // hold continues it whatever the gate saw while the client
+                    // was showing the error.
+                    text = restore.text
+                    target = restore.target
+                    newTarget = .dictationClient
+                    resumesEditing = true
+                } else if shownError == .paneGone, requested == .dictationClient {
+                    // The kept text is still the user's; a client hold appends.
+                    resumesEditing = true
+                } else {
+                    // Any other error, including a gone pane with a hold aimed
+                    // at a pane: start fresh.
+                    text = ""
+                    target = nil
+                }
             }
+            pendingRestore = nil
+            shownError = nil
 
-            phaseBeforeHold = phase == .editing ? .editing : .idle
+            phaseBeforeHold = resumesEditing ? .editing : .idle
             textBeforeHold = text
             targetBeforeHold = target
             livePrefix = newTarget == .dictationClient ? text : ""
@@ -285,6 +311,7 @@ extension Whisper {
             }
             ignoringHold = false
             errorRestoresEditing = false
+            pendingRestore = nil
             resetToIdle()
         }
 
@@ -305,7 +332,11 @@ extension Whisper {
         private func received(samples: [Float], level: Float, take id: Int) {
             guard id == take, let session else { return }
             session.append(samples)
-            self.level = level
+            // A hop queued before the mic stopped still feeds the buffer, but
+            // the level reflects only a live mic.
+            if captureRunning {
+                self.level = level
+            }
             if phase == .arming {
                 if prepared {
                     startRecording()
@@ -433,6 +464,7 @@ extension Whisper {
             guard captureRunning else { return }
             captureRunning = false
             capture.stop()
+            level = 0
         }
 
         /// Shows `reason`, records it as the last attempt, and — unless it is
@@ -446,6 +478,8 @@ extension Whisper {
             stopCapture()
             let restore = errorRestoresEditing ? (text: textBeforeHold, target: targetBeforeHold) : nil
             errorRestoresEditing = false
+            pendingRestore = reason.clearsItself ? restore : nil
+            shownError = reason
             if let restore {
                 text = restore.text
                 target = restore.target
@@ -459,7 +493,9 @@ extension Whisper {
             clearTask = Task { [weak self, errorDisplay] in
                 try? await Task.sleep(for: errorDisplay)
                 guard !Task.isCancelled, let self, case .error = phase else { return }
-                if let restore {
+                if let restore = pendingRestore {
+                    pendingRestore = nil
+                    shownError = nil
                     text = restore.text
                     target = restore.target
                     phase = .editing
@@ -472,6 +508,8 @@ extension Whisper {
         private func resetToIdle() {
             clearTask?.cancel()
             clearTask = nil
+            pendingRestore = nil
+            shownError = nil
             text = ""
             target = nil
             phase = .idle

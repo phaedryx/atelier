@@ -180,14 +180,14 @@ final class WhisperDictationControllerTests: XCTestCase {
     }
 
     /// Tail and settle waits are zero unless a test is about them.
-    private func makeController(tailGrace: Duration = .zero, settleDelay: Duration = .zero) {
+    private func makeController(tailGrace: Duration = .zero, settleDelay: Duration = .zero, errorDisplay: Duration = .milliseconds(10)) {
         cancellables = []
         controller = Whisper.DictationController(
             transcriber: transcriber,
             capture: capture,
             delivery: delivery,
             defaults: defaults,
-            errorDisplay: .milliseconds(10),
+            errorDisplay: errorDisplay,
             tailGrace: tailGrace,
             settleDelay: settleDelay,
             makeSession: { [unowned self] in Whisper.Session(transcriber: $0, partialInterval: partialInterval) }
@@ -467,6 +467,63 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(controller.text, "hello")
         XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: false))
         XCTAssertEqual(delivery.events, [])
+    }
+
+    func testRetryDuringClientTakeErrorKeepsEditedText() async {
+        // A long display, so the retry lands inside the error window for certain.
+        makeController(errorDisplay: .seconds(30))
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        transcriber.enqueue(.failure(Whisper.ClientError.interrupted))
+        controller.holdBegan(target: .dictationClient)
+        await controller.preparation()
+        capture.emit([0.4])
+        controller.holdEnded()
+        await controller.settle()
+        guard case .error = controller.phase else {
+            return XCTFail("expected the failed take to show an error, got \(controller.phase)")
+        }
+        // Retried before errorDisplay elapses: the restore must not be lost.
+        await take(.dictationClient, final: "again")
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "hello again")
+        XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: false))
+    }
+
+    func testClientHoldDuringPaneGoneAppendsToKeptText() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        delivery.live = []
+        controller.commit()
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.paneGone.message))
+        await take(.dictationClient, final: "more")
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "hello more")
+        XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: false))
+    }
+
+    func testPaneHoldDuringPaneGoneStartsFresh() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        delivery.live = []
+        controller.commit()
+        let other = UUID()
+        await take(.pane(surfaceID: other, isAgent: false), final: "fresh")
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "fresh")
+        XCTAssertEqual(controller.target, .pane(surfaceID: other, isAgent: false))
+    }
+
+    func testLevelIsNotPublishedAfterCaptureStops() async {
+        makeController(settleDelay: .milliseconds(20))
+        var levels: [Float] = []
+        controller.$level.sink { levels.append($0) }.store(in: &cancellables)
+        transcriber.enqueue(.success("done"))
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([1], level: 0.5)
+        capture.queuedOnStop = [2]
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(transcriber.transcribed.last, [1, 2], "the late hop still reaches the buffer")
+        XCTAssertFalse(levels.contains(0.1), "a hop landing after the mic stopped must not move the level")
     }
 
     func testPrepareFailureStopsCaptureAndShowsError() async {
