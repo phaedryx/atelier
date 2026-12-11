@@ -1,0 +1,35 @@
+// ABOUTME: Tests for DictationClientOverlay's pure rules: when the client shows, and the edit latch.
+// ABOUTME: A second take's arming must keep the client up; a first take's must not show it.
+
+@testable import Atelier
+import XCTest
+
+final class DictationClientOverlayTests: XCTestCase {
+    private let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: true)
+
+    func testFirstTakeArmingIsHidden() {
+        XCTAssertFalse(DictationClientOverlay.isVisible(phase: .arming, target: pane, continuesEdit: false))
+    }
+
+    func testSecondTakeArmingKeepsTheClientUp() {
+        XCTAssertTrue(DictationClientOverlay.isVisible(phase: .arming, target: pane, continuesEdit: true))
+    }
+
+    func testIdleIsHiddenEvenWithTheLatchOn() {
+        XCTAssertFalse(DictationClientOverlay.isVisible(phase: .idle, target: pane, continuesEdit: true))
+    }
+
+    func testLivePhasesShowForAPaneTargetOnly() {
+        XCTAssertTrue(DictationClientOverlay.isVisible(phase: .recording, target: pane, continuesEdit: false))
+        XCTAssertFalse(DictationClientOverlay.isVisible(phase: .recording, target: .tryItField, continuesEdit: false))
+        XCTAssertFalse(DictationClientOverlay.isVisible(phase: .error("x"), target: nil, continuesEdit: false))
+    }
+
+    func testEditLatch() {
+        XCTAssertTrue(DictationClientOverlay.continuesEdit(after: .editing, was: false))
+        XCTAssertTrue(DictationClientOverlay.continuesEdit(after: .arming, was: true))
+        XCTAssertTrue(DictationClientOverlay.continuesEdit(after: .error("x"), was: true))
+        XCTAssertFalse(DictationClientOverlay.continuesEdit(after: .error("x"), was: false))
+        XCTAssertFalse(DictationClientOverlay.continuesEdit(after: .idle, was: true))
+    }
+}

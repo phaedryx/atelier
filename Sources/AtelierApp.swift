@@ -34,6 +34,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case warning
     }
 
+    /// The one dictation controller. Lazy, so it is built by its first reader —
+    /// the scene body or `applicationDidFinishLaunching`, both of which skip it
+    /// under XCTest — and the XPC client is never made in a test run.
+    lazy var dictationController = Whisper.DictationController(
+        transcriber: Whisper.XPCClient(),
+        capture: Whisper.AudioCapture(),
+        delivery: Whisper.SurfaceDelivery()
+    )
+
+    /// Held for the app's lifetime: the monitor has no removal, and its event
+    /// closure is weak, so letting it go would silently end dictation.
+    private var whisperKeyMonitor: WhisperKeyMonitor?
+
     func applicationDidFinishLaunching(_: Notification) {
         guard !isRunningXCTest() else { return }
 
@@ -57,6 +70,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
             return event
         }
+
+        // Hold-to-speak. It never consumes an event, so its order relative to
+        // the monitor above does not matter; it is installed once, here.
+        let whisperKeyMonitor = WhisperKeyMonitor(handler: dictationController)
+        whisperKeyMonitor.install()
+        self.whisperKeyMonitor = whisperKeyMonitor
     }
 
     nonisolated static func handleNotificationAuthorizationResult(
@@ -365,6 +384,7 @@ struct AtelierApp: App {
                 EmptyView()
             } else {
                 ContentView()
+                    .environmentObject(appDelegate.dictationController)
                     .onAppear {
                         if let dir = Self.launchDirectory {
                             DispatchQueue.main.async {

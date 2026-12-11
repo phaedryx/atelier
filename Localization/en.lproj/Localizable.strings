@@ -806,3 +806,6 @@
 "Transcription failed: %@" = "Transcription failed: %@";
 "The transcription service stopped unexpectedly." = "The transcription service stopped unexpectedly.";
 "Transcription took too long." = "Transcription took too long.";
+"Dictated text" = "Dictated text";
+"Listening…" = "Listening…";
+"Transcribing…" = "Transcribing…";

@@ -335,6 +335,10 @@ struct ContentView: View {
 
     var body: some View {
         navigationView
+            // Below the palette's, so a palette opened over the client is on top.
+            // The overlay observes the controller itself, so `level` updates do
+            // not redraw this view; it also mirrors `DictationClientVisibility`.
+            .overlay { DictationClientOverlay() }
             .overlay { commandPaletteOverlay }
             // The key monitors read this, because the palette is an overlay
             // inside the main window and no window check can see it. Mirrored

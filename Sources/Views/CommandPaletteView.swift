@@ -75,9 +75,7 @@ struct CommandPaletteView: View {
                 }
             }
         }
-        .frame(width: 560)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+        .modifier(PaletteChrome())
         .shadow(radius: 24, y: 8)
         // The agent tab's Ghostty surface is a plain NSView holding the window's
         // first responder, and SwiftUI's focus system will not pull focus out of
@@ -193,24 +191,5 @@ struct CommandPaletteView: View {
 
     private func moveSelection(_ delta: Int) {
         selectedID = neighbouringSelection(from: selectedID, in: results.map(\.id), delta: delta)
-    }
-}
-
-/// Reports the `NSWindow` hosting a SwiftUI view. The palette needs its own
-/// window rather than `NSApp.keyWindow`, since every open window toggles its
-/// palette on the same notification.
-private struct WindowReader: NSViewRepresentable {
-    let onWindow: (NSWindow?) -> Void
-
-    func makeNSView(context _: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        // The view has no window until it is installed, and the callback
-        // mutates `@State`, so both reads are deferred past the update pass.
-        DispatchQueue.main.async { onWindow(view.window) }
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context _: Context) {
-        DispatchQueue.main.async { onWindow(view.window) }
     }
 }
