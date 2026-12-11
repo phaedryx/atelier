@@ -1,0 +1,85 @@
+// ABOUTME: One dictated utterance: buffers 16 kHz samples, emits periodic partial transcriptions.
+// ABOUTME: finish() stops the partials and transcribes the whole buffer; late partials are dropped.
+
+import Foundation
+
+extension Whisper {
+    /// Owns the sample buffer for a single hold-to-speak utterance.
+    ///
+    /// Every `partialInterval` the buffer-so-far is transcribed and handed to
+    /// `onPartial`, but only when no partial is already in flight: the service
+    /// serializes calls, so stacking partials would only delay the final one.
+    /// `finish()` and `cancel()` close the session, and a partial that resolves
+    /// after that is discarded rather than overwriting the final text.
+    @MainActor final class Session {
+        var onPartial: ((String) -> Void)?
+
+        private let transcriber: any WhisperTranscribing
+        private let partialInterval: Duration
+        private let clock: any Clock<Duration>
+        private var buffer: [Float] = []
+        private var loop: Task<Void, Never>?
+        private var partialInFlight = false
+        private var closed = false
+
+        init(
+            transcriber: any WhisperTranscribing,
+            partialInterval: Duration = .seconds(1),
+            clock: any Clock<Duration> = ContinuousClock()
+        ) {
+            self.transcriber = transcriber
+            self.partialInterval = partialInterval
+            self.clock = clock
+        }
+
+        func append(_ samples: [Float]) {
+            guard !closed else { return }
+            buffer.append(contentsOf: samples)
+        }
+
+        func start() {
+            guard loop == nil, !closed else { return }
+            loop = Task { [weak self, clock, partialInterval] in
+                while !Task.isCancelled {
+                    do {
+                        try await clock.sleep(for: partialInterval)
+                    } catch {
+                        return
+                    }
+                    guard let self, !Task.isCancelled else { return }
+                    requestPartial()
+                }
+            }
+        }
+
+        func finish() async throws -> String {
+            close()
+            guard !buffer.isEmpty else { return "" }
+            return try await transcriber.transcribe(buffer)
+        }
+
+        func cancel() {
+            close()
+        }
+
+        private func close() {
+            closed = true
+            loop?.cancel()
+            loop = nil
+        }
+
+        private func requestPartial() {
+            guard !closed, !partialInFlight, !buffer.isEmpty else { return }
+            partialInFlight = true
+            let snapshot = buffer
+            let transcriber = transcriber
+            Task { [weak self] in
+                let text = try? await transcriber.transcribe(snapshot)
+                guard let self else { return }
+                partialInFlight = false
+                guard !closed, let text else { return }
+                onPartial?(text)
+            }
+        }
+    }
+}

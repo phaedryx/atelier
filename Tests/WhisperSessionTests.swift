@@ -1,0 +1,268 @@
+// ABOUTME: Tests for Whisper.Session: the partial-transcription cadence, finish preempting partials, cancel.
+// ABOUTME: A manual clock drives the cadence and a fake transcriber holds each call open until resolved.
+
+@testable import Atelier
+import XCTest
+
+/// A clock that only moves when told to. Sleepers resume when `advance` passes their deadline.
+private final class ManualClock: Clock, @unchecked Sendable {
+    struct Instant: InstantProtocol {
+        var offset: Duration
+        func advanced(by duration: Duration) -> Instant {
+            Instant(offset: offset + duration)
+        }
+
+        func duration(to other: Instant) -> Duration {
+            other.offset - offset
+        }
+
+        static func < (lhs: Instant, rhs: Instant) -> Bool {
+            lhs.offset < rhs.offset
+        }
+    }
+
+    private struct Sleeper {
+        let id: UUID
+        let deadline: Instant
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private let lock = NSLock()
+    private var _now = Instant(offset: .zero)
+    private var sleepers: [Sleeper] = []
+
+    var now: Instant {
+        lock.withLock { _now }
+    }
+
+    var minimumResolution: Duration {
+        .zero
+    }
+
+    var sleeperCount: Int {
+        lock.withLock { sleepers.count }
+    }
+
+    func sleep(until deadline: Instant, tolerance _: Duration?) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let resumeNow: Bool = lock.withLock {
+                    if deadline <= _now {
+                        return true
+                    }
+                    sleepers.append(Sleeper(id: id, deadline: deadline, continuation: continuation))
+                    return false
+                }
+                if resumeNow {
+                    continuation.resume()
+                }
+            }
+        } onCancel: {
+            let cancelled = lock.withLock { () -> Sleeper? in
+                guard let index = sleepers.firstIndex(where: { $0.id == id }) else { return nil }
+                return sleepers.remove(at: index)
+            }
+            cancelled?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func advance(by duration: Duration) {
+        let due: [Sleeper] = lock.withLock {
+            _now = _now.advanced(by: duration)
+            let due = sleepers.filter { $0.deadline <= _now }
+            sleepers.removeAll { $0.deadline <= _now }
+            return due
+        }
+        due.forEach { $0.continuation.resume() }
+    }
+}
+
+/// Records each transcription request and holds it open until the test resolves it.
+private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [[Float]] = []
+    private var pending: [Int: CheckedContinuation<String, any Error>] = [:]
+
+    var calls: [[Float]] {
+        lock.withLock { _calls }
+    }
+
+    func prepare(modelPath _: String, tokenizerFolder _: String) async throws {}
+
+    func transcribe(_ samples: [Float]) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock {
+                pending[_calls.count] = continuation
+                _calls.append(samples)
+            }
+        }
+    }
+
+    func resolve(_ index: Int, with text: String) {
+        let continuation = lock.withLock { pending.removeValue(forKey: index) }
+        continuation?.resume(returning: text)
+    }
+}
+
+@MainActor
+final class WhisperSessionTests: XCTestCase {
+    private var clock: ManualClock!
+    private var transcriber: FakeTranscriber!
+    private var session: Whisper.Session!
+    private var partials: [String] = []
+
+    override func setUp() async throws {
+        clock = ManualClock()
+        transcriber = FakeTranscriber()
+        session = Whisper.Session(transcriber: transcriber, partialInterval: .seconds(1), clock: clock)
+        partials = []
+        session.onPartial = { [weak self] in self?.partials.append($0) }
+    }
+
+    override func tearDown() async throws {
+        session?.cancel()
+        session = nil
+    }
+
+    /// Polls until `condition` holds, failing (and throwing, to end the test) after two seconds.
+    private func until(
+        _ condition: () -> Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("condition not met within 2s", file: file, line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    /// Advances one interval once the partial loop is asleep, then waits for it to sleep
+    /// again — which means the tick that interval triggered has run.
+    private func tick() async throws {
+        try await until { clock.sleeperCount == 1 }
+        clock.advance(by: .seconds(1))
+        try await until { clock.sleeperCount == 1 }
+    }
+
+    /// Lets queued main-actor and transcriber work settle, for asserting something did not happen.
+    private func drain() async throws {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+
+    func testPartialFiresEachInterval() async throws {
+        session.start()
+        session.append([1, 2])
+
+        try await tick()
+        try await until { transcriber.calls.count == 1 }
+        XCTAssertEqual(transcriber.calls[0], [1, 2])
+        transcriber.resolve(0, with: "one")
+        try await until { partials == ["one"] }
+
+        session.append([3])
+        try await tick()
+        try await until { transcriber.calls.count == 2 }
+        XCTAssertEqual(transcriber.calls[1], [1, 2, 3])
+        transcriber.resolve(1, with: "one two")
+        try await until { partials == ["one", "one two"] }
+    }
+
+    func testPartialSkippedWhileOneInFlight() async throws {
+        session.start()
+        session.append([1])
+
+        try await tick()
+        try await until { transcriber.calls.count == 1 }
+
+        try await tick()
+        try await tick()
+        try await drain()
+        XCTAssertEqual(transcriber.calls.count, 1)
+    }
+
+    func testPartialSkippedWhileBufferEmpty() async throws {
+        session.start()
+        try await tick()
+        try await tick()
+        try await drain()
+        XCTAssertEqual(transcriber.calls.count, 0)
+    }
+
+    func testFinishPreemptsPendingPartial() async throws {
+        session.start()
+        session.append([1])
+        try await tick()
+        try await until { transcriber.calls.count == 1 }
+
+        session.append([2])
+        let finish = Task { try await session.finish() }
+        try await until { transcriber.calls.count == 2 }
+        XCTAssertEqual(transcriber.calls[1], [1, 2])
+
+        transcriber.resolve(0, with: "late partial")
+        try await drain()
+        transcriber.resolve(1, with: "final")
+
+        let text = try await finish.value
+        XCTAssertEqual(text, "final")
+        try await drain()
+        XCTAssertEqual(partials, [])
+    }
+
+    func testFinishStopsThePartialLoop() async throws {
+        session.start()
+        session.append([1])
+        let finish = Task { try await session.finish() }
+        try await until { transcriber.calls.count == 1 }
+        transcriber.resolve(0, with: "final")
+        _ = try await finish.value
+
+        clock.advance(by: .seconds(5))
+        try await drain()
+        XCTAssertEqual(transcriber.calls.count, 1)
+        XCTAssertEqual(clock.sleeperCount, 0)
+    }
+
+    func testFinishTranscribesWholeBuffer() async throws {
+        session.start()
+        session.append([1, 2])
+        session.append([3])
+        session.append([4, 5, 6])
+
+        let finish = Task { try await session.finish() }
+        try await until { transcriber.calls.count == 1 }
+        XCTAssertEqual(transcriber.calls[0], [1, 2, 3, 4, 5, 6])
+        transcriber.resolve(0, with: "whole")
+        let text = try await finish.value
+        XCTAssertEqual(text, "whole")
+    }
+
+    func testCancelStopsPartials() async throws {
+        session.start()
+        session.append([1])
+        try await until { clock.sleeperCount == 1 }
+
+        session.cancel()
+        try await until { clock.sleeperCount == 0 }
+        clock.advance(by: .seconds(5))
+        try await drain()
+        XCTAssertEqual(transcriber.calls.count, 0)
+    }
+
+    func testCancelDropsPartialInFlight() async throws {
+        session.start()
+        session.append([1])
+        try await tick()
+        try await until { transcriber.calls.count == 1 }
+
+        session.cancel()
+        transcriber.resolve(0, with: "late partial")
+        try await drain()
+        XCTAssertEqual(partials, [])
+    }
+}
