@@ -105,6 +105,14 @@ final class WhisperKeyMonitorTests: XCTestCase {
         )!
     }
 
+    private func mouseDown(_ type: NSEvent.EventType) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: type, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1
+        )!
+    }
+
     /// Down, held past the threshold (one tick), so a hold has begun.
     private func beginHold(_ monitor: WhisperKeyMonitor) {
         _ = monitor.handle(flagsChanged(keyCode: rightOption, down: true))
@@ -250,5 +258,45 @@ final class WhisperKeyMonitorTests: XCTestCase {
         clock = 1.25
         monitor.tick()
         XCTAssertEqual(handler.calls, [.began(pane)])
+    }
+
+    // MARK: - Mouse chords
+
+    /// Option-click (and ⌘-click, ⌃-click) is a modifier gesture, not a hold:
+    /// a mouse press before the threshold suppresses the hold.
+    func testMouseDownBeforeThresholdSuppressesHold() {
+        for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown, .otherMouseDown] {
+            let handler = RecordingHandler()
+            let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+            let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+            clock = 0
+            _ = monitor.handle(flagsChanged(keyCode: rightOption, down: true))
+            clock = 0.1
+            let click = mouseDown(type)
+            XCTAssertTrue(monitor.handle(click) === click, "\(type) passes through")
+            clock = 0.3
+            monitor.tick()
+            _ = monitor.handle(flagsChanged(keyCode: rightOption, down: false))
+            XCTAssertEqual(handler.calls, [], "\(type)")
+        }
+    }
+
+    func testMouseDownAfterBeginCancels() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+        beginHold(monitor)
+        let click = mouseDown(.leftMouseDown)
+        XCTAssertTrue(monitor.handle(click) === click)
+        XCTAssertEqual(handler.calls, [.began(pane), .cancelled])
+    }
+
+    func testMonitorMaskIncludesMouseDowns() {
+        let mask = WhisperKeyMonitor.eventMask
+        XCTAssertTrue(mask.contains(.leftMouseDown))
+        XCTAssertTrue(mask.contains(.rightMouseDown))
+        XCTAssertTrue(mask.contains(.otherMouseDown))
+        XCTAssertTrue(mask.contains(.flagsChanged))
+        XCTAssertTrue(mask.contains(.keyDown))
     }
 }

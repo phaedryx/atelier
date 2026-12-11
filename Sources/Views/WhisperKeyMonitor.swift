@@ -70,9 +70,15 @@ final class WhisperKeyMonitor: NSObject {
         )
     }
 
+    /// What the monitor sees: the hold key itself, and every press that makes
+    /// a held modifier a chord instead — a key, or a click.
+    static let eventMask: NSEvent.EventTypeMask = [
+        .flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+    ]
+
     func install() {
         guard eventMonitor == nil else { return }
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.eventMask) { [weak self] event in
             self?.handle(event) ?? event
         }
     }
@@ -96,7 +102,9 @@ final class WhisperKeyMonitor: NSObject {
             if !isDown {
                 capturedTarget = nil
             }
-        case .keyDown:
+        case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            // Option-click and its kin are modifier gestures too: a click
+            // makes the press a chord exactly as a key does.
             dispatch(machine.handle(.otherKeyDown(at: now())))
         default:
             break
