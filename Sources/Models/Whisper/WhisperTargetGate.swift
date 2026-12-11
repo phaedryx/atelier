@@ -25,7 +25,8 @@ extension Whisper {
         var commandPaletteIsShowing: Bool
         /// The first responder is a `TerminalView` the surface cache knows.
         var focusedSurfaceID: UUID?
-        /// That surface is a Coding Agent: its id is its workstream's id.
+        /// That surface is a Coding Agent: its id is its workstream's id. Asked
+        /// of the cache — `TerminalView.workstreamID` is the surface's own id.
         var focusedSurfaceIsAgent: Bool
         /// The Settings Try-it field has the keyboard (`WhisperTryItFocus`).
         var tryItFieldIsFocused: Bool
@@ -58,7 +59,8 @@ extension Whisper {
         static func current(for event: NSEvent) -> TargetGate {
             let window = event.window
             let terminal = window?.firstResponder as? TerminalView
-            let surfaceID = terminal.flatMap { WorkspaceActions.shared.surfaceCache?.surfaceID(of: $0) }
+            let cache = WorkspaceActions.shared.surfaceCache
+            let surfaceID = terminal.flatMap { cache?.surfaceID(of: $0) }
             return TargetGate(
                 enabled: UserDefaults.standard.bool(forKey: Settings.enabledKey),
                 eventWindowIsMain: window.map { $0 === NSApp.mainWindow } ?? false,
@@ -67,7 +69,7 @@ extension Whisper {
                 appHasModalWindow: NSApp.modalWindow != nil,
                 commandPaletteIsShowing: CommandPaletteVisibility.isShowing,
                 focusedSurfaceID: surfaceID,
-                focusedSurfaceIsAgent: surfaceID != nil && surfaceID == terminal?.workstreamID,
+                focusedSurfaceIsAgent: surfaceID.map { cache?.isAgentSurface($0) == true } ?? false,
                 tryItFieldIsFocused: WhisperTryItFocus.isFocused,
                 dictationClientIsEditing: DictationClientVisibility.isEditing
             )

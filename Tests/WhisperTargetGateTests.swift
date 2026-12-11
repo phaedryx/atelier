@@ -91,4 +91,32 @@ final class WhisperTargetGateTests: XCTestCase {
         gate.dictationClientIsEditing = true
         XCTAssertEqual(gate.target, .dictationClient)
     }
+
+    // MARK: - Agent-ness comes from the cache, not the view
+
+    /// `TerminalView.workstreamID` is the view's own surface id, so comparing
+    /// it to the surface id called every shell tab an agent — and send-on-release
+    /// would have submitted into a shell the way it does into Claude.
+    @MainActor
+    func testTerminalTabSurfaceIsNotAgent() {
+        let workstreamID = UUID()
+        let cache = TerminalSurfaceCache()
+        let model = cache.workspaceModel(for: workstreamID, seed: startupWorkspaceTabState(savedTab: nil))
+        let shellID = model.addTerminal()
+        XCTAssertFalse(cache.isAgentSurface(shellID))
+    }
+
+    @MainActor
+    func testCodingAgentSurfaceIsAgent() {
+        let workstreamID = UUID()
+        let cache = TerminalSurfaceCache()
+        _ = cache.workspaceModel(for: workstreamID, seed: startupWorkspaceTabState(savedTab: nil))
+        XCTAssertTrue(cache.isAgentSurface(workstreamID))
+    }
+
+    @MainActor
+    func testUnknownSurfaceIsNotAgent() {
+        let cache = TerminalSurfaceCache()
+        XCTAssertFalse(cache.isAgentSurface(UUID()))
+    }
 }

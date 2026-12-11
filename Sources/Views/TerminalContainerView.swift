@@ -2966,6 +2966,14 @@ final class TerminalSurfaceCache: ObservableObject {
         surfaces.first { $0.value === view }?.key
     }
 
+    /// Whether `surfaceID` is a workstream's Coding Agent surface — the one
+    /// surface whose id *is* its workstream's id. `TerminalView.workstreamID`
+    /// cannot answer this: it holds the view's own surface id for every tab.
+    /// Agents opened with `open_agent_tab` are terminal tabs and answer false.
+    func isAgentSurface(_ surfaceID: UUID) -> Bool {
+        workspaceModels[surfaceID] != nil
+    }
+
     func removeSurface(for id: UUID) {
         if let view = surfaces.removeValue(forKey: id) {
             view.destroy()
