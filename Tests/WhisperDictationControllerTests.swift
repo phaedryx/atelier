@@ -61,7 +61,7 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
         continuation?.resume()
     }
 
-    func transcribe(_ samples: [Float]) async throws -> String {
+    func transcribe(_ samples: [Float], partial _: Bool) async throws -> String {
         let result = lock.withLock { () -> Result<String, any Error> in
             _transcribed.append(samples)
             return results.isEmpty ? .success(fallback) : results.removeFirst()

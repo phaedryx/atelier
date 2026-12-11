@@ -54,8 +54,8 @@ private final class FakeService: NSObject, WhisperServiceProtocol, @unchecked Se
         }
     }
 
-    func transcribe(samples _: Data, reply: @escaping @Sendable (String?, String?) -> Void) {
-        log.record("transcribe")
+    func transcribe(samples _: Data, partial: Bool, reply: @escaping @Sendable (String?, String?) -> Void) {
+        log.record(partial ? "transcribe partial" : "transcribe")
         switch behavior {
         case let .reply(text, error): reply(text, error)
         case .never: break
@@ -96,14 +96,23 @@ final class WhisperClientTests: XCTestCase {
         }
     }
 
+    /// The service drops partials for a final, so the flag must reach it.
+    func testPartialFlagReachesTheService() async throws {
+        let log = WireLog()
+        let c = client(.reply("x", nil), log: log)
+        _ = try await c.transcribe([0], partial: true)
+        _ = try await c.transcribe([0], partial: false)
+        XCTAssertEqual(log.events, ["transcribe partial", "transcribe"])
+    }
+
     func testTranscribeReturnsServiceText() async throws {
-        let text = try await client(.reply("hello there", nil)).transcribe([0, 0.1])
+        let text = try await client(.reply("hello there", nil)).transcribe([0, 0.1], partial: false)
         XCTAssertEqual(text, "hello there")
     }
 
     func testServiceErrorStringThrowsServiceError() async {
         let c = client(.reply(nil, "model missing"))
-        let caught = await error { try await c.transcribe([0]) }
+        let caught = await error { try await c.transcribe([0], partial: false) }
         XCTAssertEqual(caught, .service("model missing"))
     }
 
@@ -115,20 +124,20 @@ final class WhisperClientTests: XCTestCase {
 
     func testInterruptionDuringFinishSurfacesError() async {
         let c = client(.interrupt)
-        let caught = await error { try await c.transcribe([0]) }
+        let caught = await error { try await c.transcribe([0], partial: false) }
         XCTAssertEqual(caught, .interrupted)
     }
 
     func testMissingProxySurfacesInterrupted() async {
         let c = Whisper.XPCClient(makeProxy: { _ in nil }, invalidate: {})
-        let caught = await error { try await c.transcribe([0]) }
+        let caught = await error { try await c.transcribe([0], partial: false) }
         XCTAssertEqual(caught, .interrupted)
     }
 
     func testDeadlineMissInvalidatesConnection() async {
         let log = WireLog()
         let c = client(.never, log: log, transcribeDeadline: .milliseconds(50))
-        let caught = await error { try await c.transcribe([0]) }
+        let caught = await error { try await c.transcribe([0], partial: false) }
         XCTAssertEqual(caught, .deadlineExceeded)
         // The hung service is told to exit before the connection is dropped: invalidating
         // alone leaves launchd's stuck process in place for the next connection to reach.
@@ -138,7 +147,7 @@ final class WhisperClientTests: XCTestCase {
     func testLateReplyAfterDeadlineIsIgnored() async throws {
         let log = WireLog()
         let c = client(.late("too late", 0.2), log: log, transcribeDeadline: .milliseconds(50))
-        let caught = await error { try await c.transcribe([0]) }
+        let caught = await error { try await c.transcribe([0], partial: false) }
         XCTAssertEqual(caught, .deadlineExceeded)
         // A second resume of the continuation would trap; give the late reply time to land.
         try await Task.sleep(for: .milliseconds(300))
@@ -148,7 +157,7 @@ final class WhisperClientTests: XCTestCase {
     func testReplyBeforeDeadlineDoesNotInvalidate() async throws {
         let log = WireLog()
         _ = try await client(.reply("ok", nil), log: log, transcribeDeadline: .milliseconds(50))
-            .transcribe([0])
+            .transcribe([0], partial: false)
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(log.events, ["transcribe"])
     }

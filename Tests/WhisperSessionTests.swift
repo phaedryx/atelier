@@ -79,28 +79,75 @@ private final class ManualClock: Clock, @unchecked Sendable {
 }
 
 /// Records each transcription request and holds it open until the test resolves it.
+///
+/// Calls go through the service's own `WhisperWorkQueue`, so they serialize the
+/// way the real service does: a call does not *start* until the one before it
+/// finishes, is preempted, or is skipped. A held call that is cancelled — the
+/// queue preempting a partial — throws, as WhisperKit does.
 private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
+    private let queue = WhisperWorkQueue()
     private let lock = NSLock()
     private var _calls: [[Float]] = []
+    private var _started: [Int] = []
     private var pending: [Int: CheckedContinuation<String, any Error>] = [:]
+    private var early: [Int: String] = [:]
 
+    /// Every request, in the order the session made them.
     var calls: [[Float]] {
         lock.withLock { _calls }
     }
 
+    /// The requests the queue let run, by index into `calls`.
+    var started: [Int] {
+        lock.withLock { _started }
+    }
+
     func prepare(modelPath _: String, tokenizerFolder _: String) async throws {}
 
-    func transcribe(_ samples: [Float]) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            lock.withLock {
-                pending[_calls.count] = continuation
-                _calls.append(samples)
+    func transcribe(_ samples: [Float], partial: Bool) async throws -> String {
+        let index = lock.withLock { () -> Int in
+            _calls.append(samples)
+            return _calls.count - 1
+        }
+        return try await queue.run(partial ? .partial : .final) { [self] in
+            try await hold(index)
+        }
+    }
+
+    private func hold(_ index: Int) async throws -> String {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, any Error>) in
+                let (ready, cancelled): (String?, Bool) = lock.withLock {
+                    _started.append(index)
+                    if let text = early.removeValue(forKey: index) {
+                        return (text, false)
+                    }
+                    if Task.isCancelled {
+                        return (nil, true)
+                    }
+                    pending[index] = continuation
+                    return (nil, false)
+                }
+                if let ready {
+                    continuation.resume(returning: ready)
+                } else if cancelled {
+                    continuation.resume(throwing: CancellationError())
+                }
             }
+        } onCancel: {
+            let continuation = lock.withLock { pending.removeValue(forKey: index) }
+            continuation?.resume(throwing: CancellationError())
         }
     }
 
     func resolve(_ index: Int, with text: String) {
-        let continuation = lock.withLock { pending.removeValue(forKey: index) }
+        let continuation = lock.withLock { () -> CheckedContinuation<String, any Error>? in
+            guard let continuation = pending.removeValue(forKey: index) else {
+                early[index] = text
+                return nil
+            }
+            return continuation
+        }
         continuation?.resume(returning: text)
     }
 }
@@ -193,23 +240,24 @@ final class WhisperSessionTests: XCTestCase {
         XCTAssertEqual(transcriber.calls.count, 0)
     }
 
+    /// The service serializes calls, so without preemption the final would
+    /// wait for the partial ahead of it. Here that partial is never resolved:
+    /// the final must run anyway, and the partial must not surface.
     func testFinishPreemptsPendingPartial() async throws {
         session.start()
         session.append([1])
         try await tick()
-        try await until { transcriber.calls.count == 1 }
+        try await until { transcriber.started == [0] }
 
         session.append([2])
         let finish = Task { try await session.finish() }
-        try await until { transcriber.calls.count == 2 }
+        try await until { transcriber.started.contains(1) }
         XCTAssertEqual(transcriber.calls[1], [1, 2])
-
-        transcriber.resolve(0, with: "late partial")
-        try await drain()
         transcriber.resolve(1, with: "final")
 
         let text = try await finish.value
         XCTAssertEqual(text, "final")
+        transcriber.resolve(0, with: "late partial")
         try await drain()
         XCTAssertEqual(partials, [])
     }

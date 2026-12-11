@@ -7,7 +7,9 @@ import Foundation
     /// nil on success, else a human-readable reason.
     func prepare(modelPath: String, tokenizerFolder: String, reply: @escaping @Sendable (String?) -> Void)
     /// samples: `WhisperWire.encode` output. (text, error) — exactly one non-nil.
-    func transcribe(samples: Data, reply: @escaping @Sendable (String?, String?) -> Void)
+    /// A partial is dropped (an error reply) once a final arrives behind it;
+    /// a final never waits for one (`WhisperWorkQueue`).
+    func transcribe(samples: Data, partial: Bool, reply: @escaping @Sendable (String?, String?) -> Void)
     /// Exits the service process. Deliberately outside the engine's serial chain: it is how
     /// the app recovers a service stuck behind a hung WhisperKit call, since invalidating the
     /// connection leaves launchd's process — and its blocked chain — in place for the next one.

@@ -15,30 +15,21 @@ actor WhisperEngine {
         }
     }
 
+    /// One per process, not per connection: a second connection — the app
+    /// reconnecting after an interruption — must reuse the loaded model, not
+    /// load another copy beside it.
+    static let shared = WhisperEngine()
+
     private var kit: WhisperKit?
     private var loadedModelPath: String?
-
-    /// Tail of the serial chain. An actor only serializes up to the first `await`, so
-    /// without this two prepares would both load, and a stale partial transcribe could
-    /// overlap the final one on the same WhisperKit.
-    private var tail: Task<Void, Never> = Task {}
-
-    private func serialized<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
-        let previous = tail
-        let task = Task {
-            await previous.value
-            return try await work()
-        }
-        tail = Task { _ = try? await task.value }
-        return try await task.value
-    }
+    private let queue = WhisperWorkQueue()
 
     func prepare(modelPath: String, tokenizerFolder: String) async throws {
-        try await serialized { try await self.load(modelPath: modelPath, tokenizerFolder: tokenizerFolder) }
+        try await queue.run(.load) { try await self.load(modelPath: modelPath, tokenizerFolder: tokenizerFolder) }
     }
 
-    func transcribe(_ samples: [Float]) async throws -> String {
-        try await serialized { try await self.run(samples) }
+    func transcribe(_ samples: [Float], partial: Bool) async throws -> String {
+        try await queue.run(partial ? .partial : .final) { try await self.run(samples) }
     }
 
     private func load(modelPath: String, tokenizerFolder: String) async throws {

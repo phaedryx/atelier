@@ -5,7 +5,8 @@ import Foundation
 
 protocol WhisperTranscribing: Sendable {
     func prepare(modelPath: String, tokenizerFolder: String) async throws
-    func transcribe(_ samples: [Float]) async throws -> String
+    /// `partial`: a live transcription the service may drop for a final.
+    func transcribe(_ samples: [Float], partial: Bool) async throws -> String
 }
 
 extension Whisper {
@@ -54,10 +55,10 @@ extension Whisper {
             }
         }
 
-        func transcribe(_ samples: [Float]) async throws -> String {
+        func transcribe(_ samples: [Float], partial: Bool) async throws -> String {
             let data = Whisper.encode(samples)
             return try await call(deadline: transcribeDeadline) { proxy, finish in
-                proxy.transcribe(samples: data) { text, error in
+                proxy.transcribe(samples: data, partial: partial) { text, error in
                     if let error {
                         finish(.failure(.service(error)))
                     } else {

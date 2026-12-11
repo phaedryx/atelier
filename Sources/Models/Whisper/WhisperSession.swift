@@ -8,7 +8,9 @@ extension Whisper {
     ///
     /// Every `partialInterval` the buffer-so-far is transcribed and handed to
     /// `onPartial`, but only when no partial is already in flight: the service
-    /// serializes calls, so stacking partials would only delay the final one.
+    /// serializes calls, so stacking partials would only waste its time. The
+    /// final is sent as one, so the service drops a partial still running
+    /// rather than make the user wait for it.
     /// `finish()` and `cancel()` close the session, and a partial that resolves
     /// after that is discarded rather than overwriting the final text.
     @MainActor final class Session {
@@ -55,7 +57,7 @@ extension Whisper {
         func finish() async throws -> String {
             close()
             guard !buffer.isEmpty else { return "" }
-            return try await transcriber.transcribe(buffer)
+            return try await transcriber.transcribe(buffer, partial: false)
         }
 
         func cancel() {
@@ -74,7 +76,7 @@ extension Whisper {
             let snapshot = buffer
             let transcriber = transcriber
             Task { [weak self] in
-                let text = try? await transcriber.transcribe(snapshot)
+                let text = try? await transcriber.transcribe(snapshot, partial: true)
                 guard let self else { return }
                 partialInFlight = false
                 guard !closed, let text else { return }

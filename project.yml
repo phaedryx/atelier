@@ -258,6 +258,7 @@ targets:
         includes:
           - WhisperService/**
           - Models/Whisper/WhisperServiceProtocol.swift
+          - Models/Whisper/WhisperWorkQueue.swift
     dependencies:
       - package: argmax-oss-swift
         product: WhisperKit
