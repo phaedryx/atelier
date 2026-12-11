@@ -1,0 +1,94 @@
+// ABOUTME: Tests for the gate deciding where a hold-to-speak transcript may go, from plain window state.
+// ABOUTME: A sheet, a modal, the palette, another window or no focused pane targets nothing.
+
+@testable import Atelier
+import XCTest
+
+/// Each test flips exactly one field from the idle baseline, so deleting any
+/// one term from `target` turns exactly that test red.
+final class WhisperTargetGateTests: XCTestCase {
+    private let paneID = UUID()
+
+    private var focusedPaneIdle: Whisper.TargetGate {
+        Whisper.TargetGate(
+            enabled: true,
+            eventWindowIsMain: true,
+            eventWindowIsSheet: false,
+            eventWindowHasAttachedSheet: false,
+            appHasModalWindow: false,
+            commandPaletteIsShowing: false,
+            focusedSurfaceID: paneID,
+            focusedSurfaceIsAgent: false,
+            tryItFieldIsFocused: false,
+            dictationClientIsEditing: false
+        )
+    }
+
+    func testFocusedPaneInIdleMainWindowTargetsPane() {
+        XCTAssertEqual(focusedPaneIdle.target, .pane(surfaceID: paneID, isAgent: false))
+    }
+
+    func testAgentFlagIsCarried() {
+        var gate = focusedPaneIdle
+        gate.focusedSurfaceIsAgent = true
+        XCTAssertEqual(gate.target, .pane(surfaceID: paneID, isAgent: true))
+    }
+
+    func testDisabledTargetsNothing() {
+        var gate = focusedPaneIdle
+        gate.enabled = false
+        XCTAssertNil(gate.target)
+    }
+
+    func testSheetTargetsNothing() {
+        var gate = focusedPaneIdle
+        gate.eventWindowIsSheet = true
+        XCTAssertNil(gate.target)
+    }
+
+    func testAttachedSheetTargetsNothing() {
+        var gate = focusedPaneIdle
+        gate.eventWindowHasAttachedSheet = true
+        XCTAssertNil(gate.target)
+    }
+
+    func testModalTargetsNothing() {
+        var gate = focusedPaneIdle
+        gate.appHasModalWindow = true
+        XCTAssertNil(gate.target)
+    }
+
+    func testPaletteTargetsNothing() {
+        var gate = focusedPaneIdle
+        gate.commandPaletteIsShowing = true
+        XCTAssertNil(gate.target)
+    }
+
+    func testNonMainWindowWithoutTryItTargetsNothing() {
+        var gate = focusedPaneIdle
+        gate.eventWindowIsMain = false
+        XCTAssertNil(gate.target)
+    }
+
+    func testNoFocusedSurfaceTargetsNothing() {
+        var gate = focusedPaneIdle
+        gate.focusedSurfaceID = nil
+        XCTAssertNil(gate.target)
+    }
+
+    /// The Try-it field lives in the Settings window, which is never the main
+    /// window, so it must not depend on the main-window check.
+    func testTryItFocusedTargetsTryItEvenInSettingsWindow() {
+        var gate = focusedPaneIdle
+        gate.eventWindowIsMain = false
+        gate.focusedSurfaceID = nil
+        gate.tryItFieldIsFocused = true
+        XCTAssertEqual(gate.target, .tryItField)
+    }
+
+    func testEditingClientWinsOverPane() {
+        var gate = focusedPaneIdle
+        gate.dictationClientIsEditing = true
+        XCTAssertEqual(gate.target, .dictationClient)
+    }
+}

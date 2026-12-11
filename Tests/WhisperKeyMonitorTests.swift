@@ -1,0 +1,254 @@
+// ABOUTME: Tests for the hold-to-speak key monitor: event pass-through, target capture and lost key-ups.
+// ABOUTME: Drives it with synthetic NSEvents, an injected gate and clock, and a recording handler.
+
+import AppKit
+@testable import Atelier
+import XCTest
+
+@MainActor
+final class WhisperKeyMonitorTests: XCTestCase {
+    private final class RecordingHandler: WhisperHoldHandling {
+        enum Call: Equatable {
+            case began(Whisper.Target)
+            case ended
+            case cancelled
+        }
+
+        var calls: [Call] = []
+
+        func holdBegan(target: Whisper.Target) {
+            calls.append(.began(target))
+        }
+
+        func holdEnded() {
+            calls.append(.ended)
+        }
+
+        func holdCancelled() {
+            calls.append(.cancelled)
+        }
+    }
+
+    private let rightOption: UInt16 = 61
+    /// NX_DEVICERALTKEYMASK: the device-dependent bit for the right Option key.
+    private let rightOptionDeviceBit: UInt = 0x40
+
+    private var defaults: UserDefaults!
+    private var suiteName: String!
+    private var clock: TimeInterval = 0
+    private var center: NotificationCenter!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "WhisperKeyMonitorTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+        clock = 0
+        center = NotificationCenter()
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        super.tearDown()
+    }
+
+    private func gate(target: Whisper.Target?) -> Whisper.TargetGate {
+        var gate = Whisper.TargetGate(
+            enabled: target != nil,
+            eventWindowIsMain: true,
+            eventWindowIsSheet: false,
+            eventWindowHasAttachedSheet: false,
+            appHasModalWindow: false,
+            commandPaletteIsShowing: false,
+            focusedSurfaceID: nil,
+            focusedSurfaceIsAgent: false,
+            tryItFieldIsFocused: false,
+            dictationClientIsEditing: false
+        )
+        if case let .pane(id, isAgent) = target {
+            gate.focusedSurfaceID = id
+            gate.focusedSurfaceIsAgent = isAgent
+        }
+        return gate
+    }
+
+    private func makeMonitor(
+        handler: RecordingHandler,
+        gate: @escaping @MainActor (NSEvent) -> Whisper.TargetGate
+    ) -> WhisperKeyMonitor {
+        WhisperKeyMonitor(
+            handler: handler,
+            defaults: defaults,
+            gate: gate,
+            now: { [unowned self] in clock },
+            notificationCenter: center
+        )
+    }
+
+    private func flagsChanged(keyCode: UInt16, down: Bool) -> NSEvent {
+        let flags: NSEvent.ModifierFlags = down
+            ? NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | rightOptionDeviceBit)
+            : []
+        return NSEvent.keyEvent(
+            with: .flagsChanged, location: .zero, modifierFlags: flags,
+            timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: keyCode
+        )!
+    }
+
+    private func keyDown() -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a",
+            isARepeat: false, keyCode: 0
+        )!
+    }
+
+    /// Down, held past the threshold (one tick), so a hold has begun.
+    private func beginHold(_ monitor: WhisperKeyMonitor) {
+        _ = monitor.handle(flagsChanged(keyCode: rightOption, down: true))
+        clock += 0.25
+        monitor.tick()
+    }
+
+    func testMonitorReturnsEveryEventUnchanged() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: true)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+
+        // Inactive: nothing held yet.
+        let idleKey = keyDown()
+        XCTAssertTrue(monitor.handle(idleKey) === idleKey)
+
+        let down = flagsChanged(keyCode: rightOption, down: true)
+        XCTAssertTrue(monitor.handle(down) === down)
+        clock = 0.25
+        monitor.tick()
+        XCTAssertEqual(handler.calls, [.began(pane)])
+
+        // Active: recording.
+        let up = flagsChanged(keyCode: rightOption, down: false)
+        XCTAssertTrue(monitor.handle(up) === up)
+        XCTAssertEqual(handler.calls, [.began(pane), .ended])
+
+        beginHold(monitor)
+        let chordKey = keyDown()
+        XCTAssertTrue(monitor.handle(chordKey) === chordKey)
+        XCTAssertEqual(handler.calls.last, .cancelled)
+    }
+
+    func testHoldBeganNotCalledWhenNoTargetAtKeyDown() {
+        let handler = RecordingHandler()
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: nil) }
+
+        beginHold(monitor)
+        // A chord cancels the unreported hold; that cancel must not reach the
+        // handler either.
+        _ = monitor.handle(keyDown())
+        _ = monitor.handle(flagsChanged(keyCode: rightOption, down: false))
+        beginHold(monitor)
+        _ = monitor.handle(flagsChanged(keyCode: rightOption, down: false))
+
+        XCTAssertEqual(handler.calls, [])
+    }
+
+    func testTargetIsCapturedAtKeyDownNotAtBegin() {
+        let handler = RecordingHandler()
+        let paneA = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let paneB = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        var calls = 0
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in
+            calls += 1
+            return gate(target: calls == 1 ? paneA : paneB)
+        }
+
+        _ = monitor.handle(flagsChanged(keyCode: rightOption, down: true))
+        // Focus moves before the threshold is reached.
+        clock = 0.1
+        monitor.tick()
+        clock = 0.25
+        monitor.tick()
+
+        XCTAssertEqual(handler.calls, [.began(paneA)])
+    }
+
+    /// A key-up lost to an app switch must not leave dictation running, and
+    /// nothing may be sent: an app switch is a cancel, not a release.
+    func testResignActiveWhileHoldingCancels() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+
+        beginHold(monitor)
+        center.post(name: NSApplication.didResignActiveNotification, object: nil)
+        XCTAssertEqual(handler.calls, [.began(pane), .cancelled])
+
+        // The machine was reset: the next press starts a fresh hold rather
+        // than being ignored as a repeat of the lost one.
+        clock = 1.0
+        _ = monitor.handle(flagsChanged(keyCode: rightOption, down: true))
+        clock = 1.25
+        monitor.tick()
+        XCTAssertEqual(handler.calls, [.began(pane), .cancelled, .began(pane)])
+    }
+
+    func testResignActiveBeforeThresholdCancelsNothing() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+
+        _ = monitor.handle(flagsChanged(keyCode: rightOption, down: true))
+        center.post(name: NSApplication.didResignActiveNotification, object: nil)
+        clock = 0.5
+        monitor.tick()
+
+        XCTAssertEqual(handler.calls, [])
+    }
+
+    /// Left Option held while Right Option is released still carries `.option`;
+    /// only the right-hand device bit says the hold key went up.
+    func testReleaseWithOtherOptionStillHeldEndsHold() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+
+        beginHold(monitor)
+        let leftOptionDeviceBit: UInt = 0x20
+        let release = NSEvent.keyEvent(
+            with: .flagsChanged, location: .zero,
+            modifierFlags: NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | leftOptionDeviceBit),
+            timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: rightOption
+        )!
+        _ = monitor.handle(release)
+
+        XCTAssertEqual(handler.calls, [.began(pane), .ended])
+    }
+
+    func testHoldKeyIsReadFromDefaults() {
+        defaults.set(Whisper.HoldKey.rightCommand.rawValue, forKey: Whisper.Settings.holdKeyKey)
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+
+        // Right Option is no longer the hold key.
+        beginHold(monitor)
+        XCTAssertEqual(handler.calls, [])
+
+        let rightCommandDeviceBit: UInt = 0x10
+        let down = NSEvent.keyEvent(
+            with: .flagsChanged, location: .zero,
+            modifierFlags: NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | rightCommandDeviceBit),
+            timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: 54
+        )!
+        clock = 1.0
+        _ = monitor.handle(down)
+        clock = 1.25
+        monitor.tick()
+        XCTAssertEqual(handler.calls, [.began(pane)])
+    }
+}
