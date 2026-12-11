@@ -920,6 +920,7 @@ private struct WhisperSettingsSection: View {
     @AppStorage(Whisper.Settings.holdKeyKey) private var holdKeyRaw = Whisper.HoldKey.rightOption.rawValue
     @AppStorage(Whisper.Settings.sendOnReleaseKey) private var sendOnRelease = false
     @AppStorage(Whisper.Settings.lastAttemptKey) private var lastAttempt = ""
+    @EnvironmentObject private var dictation: Whisper.DictationController
 
     @State private var modelStatus: Whisper.ModelCheck.Status = .unset
 
@@ -977,6 +978,13 @@ private struct WhisperSettingsSection: View {
         }
         .onAppear(perform: recheckModel)
         .onChange(of: modelPath) { _, _ in recheckModel() }
+        // Warm the audio engine (without starting the mic) the moment
+        // dictation is turned on, so the first hold starts faster.
+        .onChange(of: enabled) { _, on in
+            if on {
+                dictation.prepareCaptureIfNeeded()
+            }
+        }
     }
 
     @ViewBuilder

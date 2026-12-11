@@ -11,8 +11,8 @@ protocol WhisperDelivering: AnyObject {
     func sendText(_ text: String, to id: UUID)
     func sendReturn(to id: UUID)
     func typeAndSubmit(_ text: String, into id: UUID, whileSafe: @escaping @MainActor () -> Bool)
-    /// The same predicate `PromptInjector` uses before typing into a Coding Agent.
-    func agentIsReady(_ id: UUID) -> Bool
+    /// The same verdict `PromptInjector` reaches before typing into a Coding Agent.
+    func agentDeliverability(_ id: UUID) -> PromptInjector.Deliverability
 }
 
 extension Whisper {
@@ -41,8 +41,8 @@ extension Whisper {
             cache?.typeAndSubmit(text, into: id, whileSafe: whileSafe)
         }
 
-        func agentIsReady(_ id: UUID) -> Bool {
-            PromptInjector.shared.deliverability(to: id) == .ready
+        func agentDeliverability(_ id: UUID) -> PromptInjector.Deliverability {
+            PromptInjector.shared.deliverability(to: id)
         }
     }
 }

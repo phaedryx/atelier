@@ -72,7 +72,8 @@ struct DictationClientOverlay: View {
                         // Click-outside discards; it never sends.
                         .onTapGesture { dictation.discard() }
                 }
-                // A gone pane's kept text takes the keyboard too, so Esc
+                // Kept text — a gone pane's, or one held back from an agent at
+                // a permission prompt — takes the keyboard too, so Esc
                 // dismisses it even after a send-on-release take, which never
                 // reached `.editing`. Self-clearing errors never do.
                 DictationClientView(

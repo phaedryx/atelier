@@ -2,6 +2,7 @@
 // ABOUTME: Fakes stand in for the transcriber, the microphone and the terminal surfaces.
 
 @testable import Atelier
+import AVFoundation
 import Combine
 import XCTest
 
@@ -72,6 +73,7 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
 
 /// Records start/stop and hands the test the sample callback to drive.
 private final class FakeCapture: WhisperAudioCapturing {
+    var prepareCount = 0
     var startCount = 0
     var stopCount = 0
     var startError: (any Error)?
@@ -79,7 +81,9 @@ private final class FakeCapture: WhisperAudioCapturing {
     /// Samples whose main-actor hop was already queued when the tap came off.
     var queuedOnStop: [Float]?
 
-    func prepare() throws {}
+    func prepare() throws {
+        prepareCount += 1
+    }
 
     func start(onSamples: @escaping @MainActor ([Float], Float) -> Void) throws {
         if let startError {
@@ -113,7 +117,7 @@ private final class FakeDelivery: WhisperDelivering {
 
     var events: [Event] = []
     var live: Set<UUID> = []
-    var ready: Set<UUID> = []
+    var deliverability: [UUID: PromptInjector.Deliverability] = [:]
     var lastWhileSafe: (@MainActor () -> Bool)?
 
     func hasLiveSurface(_ id: UUID) -> Bool {
@@ -133,8 +137,8 @@ private final class FakeDelivery: WhisperDelivering {
         lastWhileSafe = whileSafe
     }
 
-    func agentIsReady(_ id: UUID) -> Bool {
-        ready.contains(id)
+    func agentDeliverability(_ id: UUID) -> PromptInjector.Deliverability {
+        deliverability[id] ?? .midTurn
     }
 }
 
@@ -154,6 +158,7 @@ final class WhisperDictationControllerTests: XCTestCase {
     /// Read when each take makes its session. Long by default so a partial can
     /// never consume the transcript a test queued for the final pass.
     private var partialInterval: Duration = .seconds(60)
+    private var micStatus: AVAuthorizationStatus = .authorized
 
     override func setUp() async throws {
         transcriber = FakeTranscriber()
@@ -192,6 +197,7 @@ final class WhisperDictationControllerTests: XCTestCase {
             errorDisplay: errorDisplay,
             tailGrace: tailGrace,
             settleDelay: settleDelay,
+            microphoneAuthorization: { [unowned self] in micStatus },
             makeSession: { [unowned self] in Whisper.Session(transcriber: $0, partialInterval: partialInterval) }
         )
         phases = []
@@ -276,14 +282,51 @@ final class WhisperDictationControllerTests: XCTestCase {
 
     func testSendOnReleaseAgentPaneUsesTypeAndSubmit() async {
         setSendOnRelease(true)
+        delivery.deliverability[pane] = .ready
         await take(.pane(surfaceID: pane, isAgent: true), final: "fix the build")
         XCTAssertEqual(delivery.events, [.typeAndSubmit("fix the build", pane)])
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertEqual(controller.text, "")
         XCTAssertEqual(capture.stopCount, 1)
-        XCTAssertEqual(delivery.lastWhileSafe?(), false, "the guard asks whether the agent is ready")
-        delivery.ready = [pane]
-        XCTAssertEqual(delivery.lastWhileSafe?(), true)
+        XCTAssertEqual(delivery.lastWhileSafe?(), true, "the guard asks whether the agent is ready")
+        delivery.deliverability[pane] = .midTurn
+        XCTAssertEqual(delivery.lastWhileSafe?(), false)
+    }
+
+    /// Mid-turn still types: typeAndSubmit's guard withholds the Returns
+    /// until the turn ends, the same as a stored prompt.
+    func testSendOnReleaseToAgentMidTurnStillTypes() async {
+        setSendOnRelease(true)
+        delivery.deliverability[pane] = .midTurn
+        await take(.pane(surfaceID: pane, isAgent: true), final: "next step")
+        XCTAssertEqual(delivery.events, [.typeAndSubmit("next step", pane)])
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    /// Typed input at a permission prompt can answer the prompt, so nothing
+    /// is sent; the text stays on screen until dismissed, like a gone pane.
+    func testSendOnReleaseToAgentAwaitingPermissionKeepsTextAndSendsNothing() async {
+        setSendOnRelease(true)
+        delivery.deliverability[pane] = .awaitingPermission
+        await take(.pane(surfaceID: pane, isAgent: true), final: "rm the cache")
+        XCTAssertEqual(delivery.events, [])
+        let reason = Whisper.DictationController.ErrorReason.agentAwaitingPermission
+        XCTAssertEqual(controller.phase, .error(reason.message))
+        XCTAssertEqual(controller.text, "rm the cache")
+        XCTAssertTrue(controller.holdsTextAfterError, "Esc and the backdrop dismiss it")
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(controller.phase, .error(reason.message), "it does not clear itself")
+        controller.discard()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(controller.text, "")
+    }
+
+    /// A shell pane has no agent state to consult; it is never refused.
+    func testSendOnReleaseNonAgentPaneIgnoresDeliverability() async {
+        setSendOnRelease(true)
+        delivery.deliverability[pane] = .awaitingPermission
+        await take(.pane(surfaceID: pane, isAgent: false), final: "ls")
+        XCTAssertEqual(delivery.events, [.text("ls", pane), .returnKey(pane)])
     }
 
     func testSendOnReleaseNonAgentPaneSendsExactlyOneReturn() async {
@@ -317,10 +360,16 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), "")
     }
 
-    func testEmptyTryItTakeLeavesLastAttempt() async {
-        defaults.set("No speech detected.", forKey: Whisper.Settings.lastAttemptKey)
+    /// The Settings caption is where a Try-it take reports, so one that heard
+    /// nothing says so there.
+    func testEmptyTryItTakeRecordsNoSpeech() async {
+        defaults.set("", forKey: Whisper.Settings.lastAttemptKey)
         await take(.tryItField, final: "  ")
-        XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), "No speech detected.")
+        XCTAssertEqual(
+            defaults.string(forKey: Whisper.Settings.lastAttemptKey),
+            Whisper.DictationController.ErrorReason.noSpeech.message
+        )
+        XCTAssertEqual(controller.text, "")
     }
 
     func testSuccessfulPaneTakeLeavesLastAttempt() async {
@@ -554,6 +603,54 @@ final class WhisperDictationControllerTests: XCTestCase {
         await controller.preparation()
         XCTAssertEqual(capture.stopCount, 1)
         XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.modelLoad("bad weights").message))
+    }
+
+    // MARK: - Microphone permission
+
+    func testDeniedMicrophoneFailsBeforeTheMicOrTheModel() {
+        for status in [AVAuthorizationStatus.denied, .restricted] {
+            micStatus = status
+            makeController()
+            controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+            let message = Whisper.DictationController.ErrorReason.micPermission.message
+            XCTAssertEqual(controller.phase, .error(message), "\(status.rawValue)")
+            XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), message)
+            XCTAssertEqual(capture.startCount, 0)
+            XCTAssertEqual(transcriber.prepareCalls, 0)
+            controller.discard()
+        }
+    }
+
+    /// macOS asks on the first start, so an undecided permission proceeds.
+    func testUndeterminedMicrophoneProceeds() async {
+        micStatus = .notDetermined
+        makeController()
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        XCTAssertEqual(capture.startCount, 1)
+        XCTAssertEqual(controller.phase, .arming)
+    }
+
+    // MARK: - Capture warm-up
+
+    /// Preparing the engine shaves the first hold's start, but must never
+    /// start the microphone.
+    func testCaptureIsPreparedOnceWhenEnabledWithoutStarting() {
+        defaults.set(true, forKey: Whisper.Settings.enabledKey)
+        makeController()
+        XCTAssertEqual(capture.prepareCount, 1)
+        controller.prepareCaptureIfNeeded()
+        XCTAssertEqual(capture.prepareCount, 1, "once per controller")
+        XCTAssertEqual(capture.startCount, 0)
+    }
+
+    func testCaptureIsNotPreparedWhileDisabled() {
+        defaults.set(false, forKey: Whisper.Settings.enabledKey)
+        makeController()
+        XCTAssertEqual(capture.prepareCount, 0)
+        controller.prepareCaptureIfNeeded()
+        XCTAssertEqual(capture.prepareCount, 1)
+        XCTAssertEqual(capture.startCount, 0)
     }
 
     func testErrorIsRecordedAsLastAttempt() {

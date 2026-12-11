@@ -803,6 +803,8 @@
 "The model failed to load: %@" = "The model failed to load: %@";
 "The microphone could not start." = "The microphone could not start.";
 "No speech detected." = "No speech detected.";
+"Atelier has no microphone access. Allow it in System Settings ▸ Privacy & Security ▸ Microphone." = "Atelier has no microphone access. Allow it in System Settings ▸ Privacy & Security ▸ Microphone.";
+"The agent is waiting on a permission prompt." = "The agent is waiting on a permission prompt.";
 "The terminal pane is gone." = "The terminal pane is gone.";
 "Transcription failed: %@" = "Transcription failed: %@";
 "The transcription service stopped unexpectedly." = "The transcription service stopped unexpectedly.";

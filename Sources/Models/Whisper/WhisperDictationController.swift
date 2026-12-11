@@ -1,6 +1,7 @@
 // ABOUTME: The hold-to-speak flow: model check, mic, partials, release, and delivery to the key-down target.
 // ABOUTME: Drives the Dictation Client's phases; only committed text ever reaches a terminal surface.
 
+import AVFoundation
 import Combine
 import Foundation
 
@@ -38,8 +39,10 @@ extension Whisper {
             case modelCheck(ModelCheck.Failure)
             case modelLoad(String)
             case microphone
+            case micPermission
             case noSpeech
             case paneGone
+            case agentAwaitingPermission
             case client(ClientError)
             case other(String)
 
@@ -56,8 +59,15 @@ extension Whisper {
                     )
                 case .microphone:
                     NSLocalizedString("The microphone could not start.", comment: "Whisper dictation error")
+                case .micPermission:
+                    NSLocalizedString(
+                        "Atelier has no microphone access. Allow it in System Settings ▸ Privacy & Security ▸ Microphone.",
+                        comment: "Whisper dictation error"
+                    )
                 case .noSpeech:
                     NSLocalizedString("No speech detected.", comment: "Whisper dictation error")
+                case .agentAwaitingPermission:
+                    NSLocalizedString("The agent is waiting on a permission prompt.", comment: "Whisper dictation error")
                 case .paneGone:
                     NSLocalizedString("The terminal pane is gone.", comment: "Whisper dictation error")
                 case let .client(.service(detail)):
@@ -74,10 +84,11 @@ extension Whisper {
                 }
             }
 
-            /// A gone pane keeps its text on screen until the user dismisses
-            /// it, so the transcript can be copied rather than lost.
+            /// A gone pane, or an agent stopped at a permission prompt, keeps
+            /// its text on screen until the user dismisses it, so the
+            /// transcript can be copied rather than lost.
             var clearsItself: Bool {
-                self != .paneGone
+                self != .paneGone && self != .agentAwaitingPermission
             }
         }
 
@@ -91,11 +102,11 @@ extension Whisper {
         @Published private(set) var target: Target?
 
         /// The error on screen keeps the user's text until they dismiss it
-        /// (a gone pane), so the client takes the keyboard for Esc and keeps
-        /// its backdrop. Not published: `shownError` only ever changes in the
-        /// same pass as `phase`, which is what a view observes.
+        /// (one that does not clear itself), so the client takes the keyboard
+        /// for Esc and keeps its backdrop. Not published: `shownError` only
+        /// ever changes in the same pass as `phase`, which is what a view observes.
         var holdsTextAfterError: Bool {
-            shownError == .paneGone
+            shownError?.clearsItself == false
         }
 
         private let transcriber: any WhisperTranscribing
@@ -106,6 +117,7 @@ extension Whisper {
         private let tailGrace: Duration
         private let settleDelay: Duration
         private let makeSession: @MainActor (any WhisperTranscribing) -> Session
+        private let microphoneAuthorization: @MainActor () -> AVAuthorizationStatus
 
         private var take = 0
         /// The take's own target, which for `.dictationClient` differs from `target`.
@@ -151,6 +163,9 @@ extension Whisper {
             errorDisplay: Duration = .seconds(2),
             tailGrace: Duration = .milliseconds(150),
             settleDelay: Duration = .milliseconds(50),
+            microphoneAuthorization: @escaping @MainActor () -> AVAuthorizationStatus = {
+                AVCaptureDevice.authorizationStatus(for: .audio)
+            },
             makeSession: @escaping @MainActor (any WhisperTranscribing) -> Session = { Session(transcriber: $0) }
         ) {
             self.transcriber = transcriber
@@ -161,6 +176,22 @@ extension Whisper {
             self.tailGrace = tailGrace
             self.settleDelay = settleDelay
             self.makeSession = makeSession
+            self.microphoneAuthorization = microphoneAuthorization
+            if defaults.bool(forKey: Settings.enabledKey) {
+                prepareCaptureIfNeeded()
+            }
+        }
+
+        private var capturePrepared = false
+
+        /// Readies the audio engine once, without starting the microphone, so
+        /// the first hold starts faster. Called at launch when dictation is
+        /// on and by Settings when it is turned on — never while it is off,
+        /// so nobody who has not opted in has the audio input touched.
+        func prepareCaptureIfNeeded() {
+            guard !capturePrepared else { return }
+            capturePrepared = true
+            try? capture.prepare()
         }
 
         // MARK: - WhisperHoldHandling
@@ -191,7 +222,7 @@ extension Whisper {
                     target = restore.target
                     newTarget = .dictationClient
                     resumesEditing = true
-                } else if shownError == .paneGone, requested == .dictationClient {
+                } else if holdsTextAfterError, requested == .dictationClient {
                     // The kept text is still the user's; a client hold appends.
                     resumesEditing = true
                 } else {
@@ -229,6 +260,16 @@ extension Whisper {
                 return
             case let .success(value):
                 resolved = value
+            }
+
+            // Denied or restricted access would start a silent engine. Not yet
+            // asked proceeds: macOS puts up its prompt on the first start.
+            switch microphoneAuthorization() {
+            case .denied, .restricted:
+                fail(.micPermission)
+                return
+            default:
+                break
             }
 
             take &+= 1
@@ -435,8 +476,17 @@ extension Whisper {
                     return
                 }
                 if isAgent {
+                    // A permission prompt takes typed input as its answer, so
+                    // nothing is sent. Mid-turn still types: typeAndSubmit's
+                    // guard withholds the Returns until the agent is ready,
+                    // which is how a stored prompt is delivered too.
+                    if delivery.agentDeliverability(surfaceID) == .awaitingPermission {
+                        text = final
+                        fail(.agentAwaitingPermission)
+                        return
+                    }
                     delivery.typeAndSubmit(final, into: surfaceID) { [weak delivery] in
-                        delivery?.agentIsReady(surfaceID) ?? false
+                        delivery?.agentDeliverability(surfaceID) == .ready
                     }
                 } else {
                     delivery.sendText(final, to: surfaceID)
@@ -447,11 +497,10 @@ extension Whisper {
                 text = Self.join(livePrefix, final)
                 phase = .editing
             case .tryItField:
-                // A take that heard something is the latest attempt, so an
-                // older error must not linger in the Settings caption.
-                if !final.isEmpty {
-                    defaults.set("", forKey: Settings.lastAttemptKey)
-                }
+                // The Settings caption is where a Try-it take reports: one that
+                // heard nothing says so, and one that heard something clears
+                // an older error.
+                defaults.set(final.isEmpty ? ErrorReason.noSpeech.message : "", forKey: Settings.lastAttemptKey)
                 text = final
                 target = nil
                 phase = .idle
