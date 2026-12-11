@@ -2,6 +2,7 @@
 *.xcodeproj
 *.xcworkspace
 Atelier/Info.plist
+Atelier/WhisperService-Info.plist
 
 # SourceKit-LSP build server config (generated per-worktree with absolute paths)
 buildServer.json
