@@ -452,6 +452,25 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(delivery.events, [.text("first second", pane)])
     }
 
+    /// Enter sends no Return, but a permission prompt answers to a bare key
+    /// (a digit picks an option), so typed text is held back here too.
+    func testCommitToAgentAwaitingPermissionSendsNothingAndKeepsText() async {
+        await take(.pane(surfaceID: pane, isAgent: true), final: "1 more thing")
+        delivery.deliverability[pane] = .awaitingPermission
+        controller.commit()
+        XCTAssertEqual(delivery.events, [])
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.agentAwaitingPermission.message))
+        XCTAssertEqual(controller.text, "1 more thing")
+        XCTAssertTrue(controller.holdsTextAfterError)
+    }
+
+    func testCommitToAgentMidTurnStillSends() async {
+        await take(.pane(surfaceID: pane, isAgent: true), final: "later")
+        delivery.deliverability[pane] = .midTurn
+        controller.commit()
+        XCTAssertEqual(delivery.events, [.text("later", pane)])
+    }
+
     func testCommitToDeadSurfaceSendsNothingAndKeepsText() async {
         await take(.pane(surfaceID: pane, isAgent: false), final: "keep me")
         delivery.live = []

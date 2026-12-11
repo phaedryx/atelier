@@ -345,9 +345,15 @@ extension Whisper {
 
         /// Enter: the text goes into the key-down pane with no Return.
         func commit() {
-            guard phase == .editing, case let .pane(surfaceID, _) = target else { return }
+            guard phase == .editing, case let .pane(surfaceID, isAgent) = target else { return }
             guard delivery.hasLiveSurface(surfaceID) else {
                 fail(.paneGone)
+                return
+            }
+            // No Return is sent, but a permission prompt answers to a bare
+            // key (a digit picks an option), so the text is held back.
+            if isAgent, delivery.agentDeliverability(surfaceID) == .awaitingPermission {
+                fail(.agentAwaitingPermission)
                 return
             }
             if !text.isEmpty {
