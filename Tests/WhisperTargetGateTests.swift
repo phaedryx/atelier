@@ -86,6 +86,33 @@ final class WhisperTargetGateTests: XCTestCase {
         XCTAssertEqual(gate.target, .tryItField)
     }
 
+    // MARK: - Try it before enabling
+
+    /// Try it is how a model is checked before Enable is turned on, so it
+    /// works with Enable off as long as the stored model passes.
+    func testTryItWorksWhileDisabledWhenModelPasses() {
+        var gate = focusedPaneIdle
+        gate.enabled = false
+        gate.tryItFieldIsFocused = true
+        gate.modelPassesCheck = true
+        XCTAssertEqual(gate.target, .tryItField)
+    }
+
+    func testTryItWhileDisabledWithoutAModelTargetsNothing() {
+        var gate = focusedPaneIdle
+        gate.enabled = false
+        gate.tryItFieldIsFocused = true
+        gate.modelPassesCheck = false
+        XCTAssertNil(gate.target)
+    }
+
+    func testPanesStayGatedOnEnabledEvenWithAModel() {
+        var gate = focusedPaneIdle
+        gate.enabled = false
+        gate.modelPassesCheck = true
+        XCTAssertNil(gate.target)
+    }
+
     func testEditingClientWinsOverPane() {
         var gate = focusedPaneIdle
         gate.dictationClientIsEditing = true
@@ -139,6 +166,7 @@ final class WhisperTargetGateTests: XCTestCase {
                 commandPaletteIsShowing: false,
                 focusedSurfaceID: surfaceID,
                 cache: cache,
+                hasAgentState: { _ in false },
                 tryItFieldIsFocused: false,
                 dictationClientIsEditing: false
             )
@@ -146,6 +174,36 @@ final class WhisperTargetGateTests: XCTestCase {
 
         XCTAssertEqual(gate(focusing: shellID).target, .pane(surfaceID: shellID, isAgent: false))
         XCTAssertEqual(gate(focusing: workstreamID).target, .pane(surfaceID: workstreamID, isAgent: true))
+    }
+
+    /// A Coding Agent opened with `open_agent_tab` lives in a terminal tab, so
+    /// the cache does not call it an agent; the hook-reported agent state does.
+    @MainActor
+    func testTerminalTabSurfaceWithAgentStateIsAgent() {
+        let workstreamID = UUID()
+        let cache = TerminalSurfaceCache()
+        let model = cache.workspaceModel(for: workstreamID, seed: startupWorkspaceTabState(savedTab: nil))
+        let agentTabID = model.addTerminal()
+        let shellID = model.addTerminal()
+
+        func gate(focusing surfaceID: UUID) -> Whisper.TargetGate {
+            .make(
+                enabled: true,
+                eventWindowIsMain: true,
+                eventWindowIsSheet: false,
+                eventWindowHasAttachedSheet: false,
+                appHasModalWindow: false,
+                commandPaletteIsShowing: false,
+                focusedSurfaceID: surfaceID,
+                cache: cache,
+                hasAgentState: { $0 == agentTabID },
+                tryItFieldIsFocused: false,
+                dictationClientIsEditing: false
+            )
+        }
+
+        XCTAssertEqual(gate(focusing: agentTabID).target, .pane(surfaceID: agentTabID, isAgent: true))
+        XCTAssertEqual(gate(focusing: shellID).target, .pane(surfaceID: shellID, isAgent: false))
     }
 
     // MARK: - Try-it mirror

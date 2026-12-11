@@ -32,6 +32,9 @@ extension Whisper {
         var tryItFieldIsFocused: Bool
         /// A dictation client is mid-edit (`DictationClientVisibility`).
         var dictationClientIsEditing: Bool
+        /// The stored model passes `ModelCheck`. Read only for the Try-it field
+        /// while Enable is off, so it is not computed on every key-down.
+        var modelPassesCheck: Bool = false
 
         /// The editing client wins over everything. The Try-it field is checked
         /// before any window condition: it is a text field, which
@@ -39,7 +42,13 @@ extension Whisper {
         /// so the pane conditions below would also reject it behind the field's
         /// own focus. A pane needs the main window with nothing over it, the same
         /// conditions under which `KeyMonitorGate` lets the app chords act.
+        ///
+        /// Enable gates everything except Try it, which is how a model is tried
+        /// before Enable is turned on: it needs only a model that passes.
         var target: Target? {
+            if !enabled, tryItFieldIsFocused, modelPassesCheck {
+                return .tryItField
+            }
             guard enabled else { return nil }
             if dictationClientIsEditing {
                 return .dictationClient
@@ -64,8 +73,11 @@ extension Whisper {
             let window = event.window
             let cache = WorkspaceActions.shared.surfaceCache
             let terminal = window?.firstResponder as? TerminalView
+            let defaults = UserDefaults.standard
+            let enabled = defaults.bool(forKey: Settings.enabledKey)
+            let tryItFocused = WhisperTryItFocus.isFocused
             return make(
-                enabled: UserDefaults.standard.bool(forKey: Settings.enabledKey),
+                enabled: enabled,
                 eventWindowIsMain: window.map { $0 === NSApp.mainWindow } ?? false,
                 eventWindowIsSheet: window?.sheetParent != nil,
                 eventWindowHasAttachedSheet: window?.attachedSheet != nil,
@@ -73,16 +85,22 @@ extension Whisper {
                 commandPaletteIsShowing: CommandPaletteVisibility.isShowing,
                 focusedSurfaceID: terminal.flatMap { cache?.surfaceID(of: $0) },
                 cache: cache,
-                tryItFieldIsFocused: WhisperTryItFocus.isFocused,
-                dictationClientIsEditing: DictationClientVisibility.isEditing
+                hasAgentState: { Workstream.AgentStateTracker.shared.state(forSurface: $0) != nil },
+                tryItFieldIsFocused: tryItFocused,
+                dictationClientIsEditing: DictationClientVisibility.isEditing,
+                // Only Try-it with Enable off reads it, so only then is the disk touched.
+                modelPassesCheck: tryItFocused && !enabled
+                    && ModelCheck.Status(path: defaults.string(forKey: Settings.modelPathKey) ?? "").allowsEnabling
             )
         }
 
-        /// Builds the gate from plain facts plus the surface cache, which is
-        /// what decides agent-ness: a surface is the Coding Agent iff it is a
-        /// workstream's own id. `TerminalView.workstreamID` cannot say — it
-        /// holds the view's own surface id for every tab. Split out of
-        /// `current(for:)` so a test with a real cache runs this exact path.
+        /// Builds the gate from plain facts plus what decides agent-ness: a
+        /// surface is a Coding Agent if it is a workstream's own id (the cache
+        /// knows), or if an agent has reported hook state from it — which is
+        /// what an `open_agent_tab` agent, living in a terminal tab, has.
+        /// `TerminalView.workstreamID` cannot say — it holds the view's own
+        /// surface id for every tab. Split out of `current(for:)` so a test
+        /// with a real cache runs this exact path.
         @MainActor
         static func make(
             enabled: Bool,
@@ -93,8 +111,10 @@ extension Whisper {
             commandPaletteIsShowing: Bool,
             focusedSurfaceID: UUID?,
             cache: TerminalSurfaceCache?,
+            hasAgentState: @MainActor (UUID) -> Bool,
             tryItFieldIsFocused: Bool,
-            dictationClientIsEditing: Bool
+            dictationClientIsEditing: Bool,
+            modelPassesCheck: Bool = false
         ) -> TargetGate {
             TargetGate(
                 enabled: enabled,
@@ -104,9 +124,10 @@ extension Whisper {
                 appHasModalWindow: appHasModalWindow,
                 commandPaletteIsShowing: commandPaletteIsShowing,
                 focusedSurfaceID: focusedSurfaceID,
-                focusedSurfaceIsAgent: focusedSurfaceID.map { cache?.isAgentSurface($0) == true } ?? false,
+                focusedSurfaceIsAgent: focusedSurfaceID.map { cache?.isAgentSurface($0) == true || hasAgentState($0) } ?? false,
                 tryItFieldIsFocused: tryItFieldIsFocused,
-                dictationClientIsEditing: dictationClientIsEditing
+                dictationClientIsEditing: dictationClientIsEditing,
+                modelPassesCheck: modelPassesCheck
             )
         }
     }
