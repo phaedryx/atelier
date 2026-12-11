@@ -67,3 +67,30 @@ extension Whisper.ModelCheck.Failure {
         }
     }
 }
+
+extension Whisper.ModelCheck {
+    /// What Settings shows under the Model row, and whether Enable is allowed.
+    enum Status: Equatable {
+        /// No directory chosen yet: not an error, so no orange caption.
+        case unset
+        case found
+        case failed(String)
+
+        /// Runs the full check, so a stored path that has gone stale since
+        /// it was chosen reads as failed rather than as found.
+        init(path: String, fileManager: FileManager = .default) {
+            guard !path.isEmpty else {
+                self = .unset
+                return
+            }
+            switch Whisper.ModelCheck.evaluate(modelDirectory: URL(fileURLWithPath: path), fileManager: fileManager) {
+            case .success: self = .found
+            case let .failure(failure): self = .failed(failure.message)
+            }
+        }
+
+        var allowsEnabling: Bool {
+            self == .found
+        }
+    }
+}

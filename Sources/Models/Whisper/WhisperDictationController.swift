@@ -447,6 +447,11 @@ extension Whisper {
                 text = Self.join(livePrefix, final)
                 phase = .editing
             case .tryItField:
+                // A take that heard something is the latest attempt, so an
+                // older error must not linger in the Settings caption.
+                if !final.isEmpty {
+                    defaults.set("", forKey: Settings.lastAttemptKey)
+                }
                 text = final
                 target = nil
                 phase = .idle

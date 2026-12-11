@@ -147,4 +147,30 @@ final class WhisperTargetGateTests: XCTestCase {
         XCTAssertEqual(gate(focusing: shellID).target, .pane(surfaceID: shellID, isAgent: false))
         XCTAssertEqual(gate(focusing: workstreamID).target, .pane(surfaceID: workstreamID, isAgent: true))
     }
+
+    // MARK: - Try-it mirror
+
+    func testTryItMirrorFollowsTextWhileTargetIsTryIt() {
+        var mirror = Whisper.TryItMirror()
+        mirror.observe(target: .tryItField, text: "hel")
+        XCTAssertEqual(mirror.text, "hel")
+    }
+
+    /// The controller clears `target` in the same pass that sets the final,
+    /// so the final arrives with `target == nil` and must still land.
+    func testTryItMirrorKeepsTheFinalWhenTargetClears() {
+        var mirror = Whisper.TryItMirror()
+        mirror.observe(target: .tryItField, text: "hel")
+        mirror.observe(target: nil, text: "hello there")
+        XCTAssertEqual(mirror.text, "hello there")
+    }
+
+    func testTryItMirrorIgnoresPaneTakes() {
+        var mirror = Whisper.TryItMirror()
+        mirror.observe(target: .tryItField, text: "mine")
+        mirror.observe(target: nil, text: "mine")
+        mirror.observe(target: .pane(surfaceID: paneID, isAgent: false), text: "for the pane")
+        mirror.observe(target: nil, text: "")
+        XCTAssertEqual(mirror.text, "mine")
+    }
 }

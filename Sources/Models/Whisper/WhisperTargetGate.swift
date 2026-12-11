@@ -110,6 +110,32 @@ extension Whisper {
     }
 }
 
+extension Whisper {
+    /// What the Settings Try-it field shows. Fed one consistent
+    /// `(target, text)` pair per controller change.
+    ///
+    /// The controller's `text` is shared with the Dictation Client, so the
+    /// field cannot bind it directly: it follows `text` only while a Try-it
+    /// take owns it. That take ends in the same pass that clears `target`, so
+    /// the first observation with another target is the final (or the
+    /// cleared text of a cancel or an error) and is taken before letting go.
+    struct TryItMirror: Equatable {
+        /// Settable: the field stays editable between takes.
+        var text = ""
+        private var following = false
+
+        mutating func observe(target: Target?, text newText: String) {
+            if target == .tryItField {
+                following = true
+                text = newText
+            } else if following {
+                following = false
+                text = newText
+            }
+        }
+    }
+}
+
 /// Whether the Settings Try-it field has the keyboard, for the key monitor.
 /// A static for the same reason as `CommandPaletteVisibility`: its reader is an
 /// `NSEvent` monitor closure, not a view. The field mirrors its focus here.

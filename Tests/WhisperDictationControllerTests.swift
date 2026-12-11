@@ -307,6 +307,26 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(delivery.events, [])
     }
 
+    /// The Settings caption reads `lastAttempt`; a Try-it take that heard
+    /// something is the latest attempt, so an older error must not linger.
+    func testSuccessfulTryItTakeClearsLastAttempt() async {
+        defaults.set("No speech detected.", forKey: Whisper.Settings.lastAttemptKey)
+        await take(.tryItField, final: "testing")
+        XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), "")
+    }
+
+    func testEmptyTryItTakeLeavesLastAttempt() async {
+        defaults.set("No speech detected.", forKey: Whisper.Settings.lastAttemptKey)
+        await take(.tryItField, final: "  ")
+        XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), "No speech detected.")
+    }
+
+    func testSuccessfulPaneTakeLeavesLastAttempt() async {
+        defaults.set("No speech detected.", forKey: Whisper.Settings.lastAttemptKey)
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), "No speech detected.")
+    }
+
     func testReleaseWhileArmingIsAnEmptyFinal() async {
         controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
         await controller.preparation()

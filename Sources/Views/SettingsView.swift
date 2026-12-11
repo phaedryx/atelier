@@ -753,6 +753,8 @@ private struct IntegrationsSettingsPane: View {
                     description: "Adds a button to each project row that creates a workstream from a Shortcut story, using the story's suggested branch name. The button is hidden until an API token is saved."
                 )
             }
+
+            WhisperSettingsSection()
         }
         .formStyle(.grouped)
         .onAppear {
@@ -906,6 +908,178 @@ private struct AdvancedSettingsPane: View {
 }
 
 // MARK: - Setting Toggle
+
+// MARK: - Whisper
+
+/// Hold-to-speak dictation. Enable stays off and disabled until the chosen
+/// model directory passes `Whisper.ModelCheck`, which is re-run on every
+/// appearance because a stored path can go stale between visits.
+private struct WhisperSettingsSection: View {
+    @AppStorage(Whisper.Settings.enabledKey) private var enabled = false
+    @AppStorage(Whisper.Settings.modelPathKey) private var modelPath = ""
+    @AppStorage(Whisper.Settings.holdKeyKey) private var holdKeyRaw = Whisper.HoldKey.rightOption.rawValue
+    @AppStorage(Whisper.Settings.sendOnReleaseKey) private var sendOnRelease = false
+    @AppStorage(Whisper.Settings.lastAttemptKey) private var lastAttempt = ""
+
+    @State private var modelStatus: Whisper.ModelCheck.Status = .unset
+
+    private static let defaultModelsDirectory = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Documents/huggingface/models/argmaxinc/whisperkit-coreml", isDirectory: true)
+
+    private var holdKey: Whisper.HoldKey {
+        Whisper.HoldKey(rawValue: holdKeyRaw) ?? .rightOption
+    }
+
+    var body: some View {
+        Section("Whisper") {
+            SettingToggle(
+                "Enable hold-to-speak",
+                isOn: $enabled,
+                description: "Dictate into the focused terminal pane."
+            )
+            .disabled(!modelStatus.allowsEnabling)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Model")
+                    Spacer()
+                    Text(verbatim: modelPath.abbreviatedPath)
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(modelPath)
+                    Button("Choose…", action: chooseModel)
+                }
+                modelCaption
+            }
+
+            Picker("Hold key", selection: $holdKeyRaw) {
+                ForEach(Whisper.HoldKey.allCases, id: \.self) { key in
+                    Text(key.displayName).tag(key.rawValue)
+                }
+            }
+
+            SettingToggle(
+                "Send on release",
+                isOn: $sendOnRelease,
+                description: "Send and submit when you let go. Off: edit, then Enter."
+            )
+
+            VStack(alignment: .leading, spacing: 4) {
+                WhisperTryItRow(holdKey: holdKey)
+                if !lastAttempt.isEmpty {
+                    Text("Last attempt: \(lastAttempt)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onAppear(perform: recheckModel)
+        .onChange(of: modelPath) { _, _ in recheckModel() }
+    }
+
+    @ViewBuilder
+    private var modelCaption: some View {
+        switch modelStatus {
+        case .unset:
+            Text("No model directory chosen.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .found:
+            Label("Model files and tokenizer found", systemImage: "checkmark.circle")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case let .failed(message):
+            Label {
+                Text(verbatim: message)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle")
+            }
+            .font(.caption)
+            .foregroundStyle(.orange)
+        }
+    }
+
+    /// A model that no longer checks out turns dictation off rather than
+    /// leaving it on to fail at the first hold.
+    private func recheckModel() {
+        modelStatus = Whisper.ModelCheck.Status(path: modelPath)
+        if !modelStatus.allowsEnabling {
+            enabled = false
+        }
+    }
+
+    private func chooseModel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = NSLocalizedString("Choose a WhisperKit model directory", comment: "Whisper model directory panel")
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: Self.defaultModelsDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            panel.directoryURL = Self.defaultModelsDirectory
+        }
+        panel.begin { response in
+            if response == .OK, let url = panel.url {
+                modelPath = url.path
+            }
+        }
+    }
+}
+
+/// The Try-it field and its dot. Its own view so that only it observes the
+/// controller: `level` publishes on every audio buffer, and the whole pane
+/// redrawing at that rate is waste.
+private struct WhisperTryItRow: View {
+    let holdKey: Whisper.HoldKey
+
+    @EnvironmentObject private var dictation: Whisper.DictationController
+    @State private var mirror = Whisper.TryItMirror()
+    @FocusState private var fieldFocused: Bool
+
+    /// One value per controller change, so the mirror never sees a new
+    /// `target` with a stale `text` or the other way round.
+    private struct Snapshot: Equatable {
+        let target: Whisper.Target?
+        let text: String
+    }
+
+    var body: some View {
+        HStack {
+            Text("Try it")
+            Spacer()
+            // The dot speaks only for a Try-it take; a pane take's dot is the
+            // Dictation Client's. A fixed frame stops the field shifting when
+            // the dot hides.
+            WhisperIndicatorDot(
+                phase: dictation.target == .tryItField ? dictation.phase : .idle,
+                level: dictation.level
+            )
+            .frame(width: 24, height: 24)
+            TextField(
+                "Try it",
+                text: $mirror.text,
+                prompt: Text("Hold \(Text(holdKey.displayName)) and speak…")
+            )
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .frame(maxWidth: 280)
+            .focused($fieldFocused)
+        }
+        .onChange(of: Snapshot(target: dictation.target, text: dictation.text)) { _, snapshot in
+            mirror.observe(target: snapshot.target, text: snapshot.text)
+        }
+        .onChange(of: fieldFocused) { _, focused in
+            WhisperTryItFocus.isFocused = focused
+        }
+        // The gate checks this flag in any window, so a stale `true` after
+        // the pane goes away would route every hold to a field not on screen.
+        .onDisappear {
+            WhisperTryItFocus.isFocused = false
+        }
+    }
+}
 
 private enum SettingDescriptionStyle {
     case secondary

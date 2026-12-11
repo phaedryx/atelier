@@ -128,4 +128,31 @@ final class WhisperModelCheckTests: XCTestCase {
         XCTAssertFalse(Whisper.ModelCheck.Failure.notADirectory.message.isEmpty)
         XCTAssertFalse(Whisper.ModelCheck.Failure.tokenizerNotFound.message.isEmpty)
     }
+
+    // MARK: - Status (the Settings caption and whether Enable is allowed)
+
+    func testUnsetPathIsUnsetAndDisallowsEnabling() {
+        let status = Whisper.ModelCheck.Status(path: "")
+        XCTAssertEqual(status, .unset, "no model chosen yet is not an error")
+        XCTAssertFalse(status.allowsEnabling)
+    }
+
+    func testValidModelIsFoundAndAllowsEnabling() throws {
+        let l = try defaultLayout()
+        let status = Whisper.ModelCheck.Status(path: l.model.path)
+        XCTAssertEqual(status, .found)
+        XCTAssertTrue(status.allowsEnabling)
+    }
+
+    func testBrokenModelCarriesTheFailureMessageAndDisallowsEnabling() throws {
+        let l = try defaultLayout(except: "MelSpectrogram")
+        let status = Whisper.ModelCheck.Status(path: l.model.path)
+        XCTAssertEqual(status, .failed("No MelSpectrogram in this directory."))
+        XCTAssertFalse(status.allowsEnabling)
+    }
+
+    func testStalePathFails() {
+        let status = Whisper.ModelCheck.Status(path: root.appendingPathComponent("gone").path)
+        XCTAssertEqual(status, .failed(Whisper.ModelCheck.Failure.notADirectory.message))
+    }
 }
