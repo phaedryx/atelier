@@ -33,10 +33,12 @@ extension Whisper {
         /// A dictation client is mid-edit (`DictationClientVisibility`).
         var dictationClientIsEditing: Bool
 
-        /// The editing client wins over everything; the Try-it field works in
-        /// any window, because Settings is never the main window; a pane needs
-        /// the main window with nothing over it, the same conditions under
-        /// which `KeyMonitorGate` lets the app chords act.
+        /// The editing client wins over everything. The Try-it field is checked
+        /// before any window condition: it is a text field, which
+        /// `KeyMonitorGate` refuses, and Settings renders inside the main window,
+        /// so the pane conditions below would also reject it behind the field's
+        /// own focus. A pane needs the main window with nothing over it, the same
+        /// conditions under which `KeyMonitorGate` lets the app chords act.
         var target: Target? {
             guard enabled else { return nil }
             if dictationClientIsEditing {

@@ -466,3 +466,32 @@ Navigation:
 External apps — open the current workstream's directory:
 - **Cmd+Option+B**: External browser
 - **Cmd+Option+T**: External terminal
+
+Hold key — not a chord, and in no menu or monitor list above:
+- **Hold Right Option** (default; Right Command or Right Control in Settings),
+  0.2 s or more, in a focused terminal pane: dictate. A tap or a chord is an
+  ordinary modifier, so Right Option still types é.
+
+## Dictation
+
+Settings ▸ Integrations ▸ Whisper. Atelier never downloads a model; enabling
+needs a valid local WhisperKit model directory. Release with Send on release on
+sends text plus Return to the pane; off, the Dictation Client stays editable
+(Enter inserts without Return, Esc discards).
+
+- **`WhisperKeyMonitor` never swallows events.** A tap or chord must reach the
+  terminal untouched, so it only observes the modifier and starts or cancels
+  dictation. Do not make it return nil.
+- **Its targeting gate is `Whisper.TargetGate`, not `KeyMonitorGate`.**
+  `KeyMonitorGate` refuses a text field holding the keyboard, and the Settings
+  Try-it field is one, in the same main window. Reusing it would make Try it
+  unreachable.
+- **Agent-pane detection is `TerminalSurfaceCache.isAgentSurface`**, which is
+  keyed by the workstream's own id. `TerminalView.workstreamID` holds the
+  *surface* id, so comparing it to a workstream id never matches.
+- **WhisperKit runs in the `AtelierWhisper.xpc` service**, so a crash there
+  cannot take down the terminals; the app shows the error dot and the next hold
+  reconnects.
+- Indicator dot: flashing amber is preparing the model, red recording, pulsing
+  red transcribing, orange warning an error (reason in the tooltip and Settings'
+  "Last attempt").

@@ -127,6 +127,14 @@ struct HelpView: View {
                     } header: {
                         ShortcutSectionHeader(title: "External Apps", description: "Opens the current workstream directory")
                     }
+
+                    Section {
+                        // The key is configurable (Settings ▸ Integrations ▸ Whisper), so
+                        // no glyph: "Hold" stands for whichever modifier is chosen.
+                        ShortcutRow(keys: "Hold", cmd: false, description: "Dictate into the focused terminal")
+                    } header: {
+                        ShortcutSectionHeader(title: "Dictation", description: "Right Option by default; set in Settings")
+                    }
                 }
                 .formStyle(.grouped)
                 .scrollDisabled(true)

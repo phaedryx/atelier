@@ -823,3 +823,6 @@
 "Try it" = "Try it";
 "Hold %@ and speak…" = "Hold %@ and speak…";
 "Last attempt: %@" = "Last attempt: %@";
+"Dictate into the focused terminal" = "Dictate into the focused terminal";
+"Dictation" = "Dictation";
+"Right Option by default; set in Settings" = "Right Option by default; set in Settings";
