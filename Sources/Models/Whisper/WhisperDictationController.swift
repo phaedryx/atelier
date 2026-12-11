@@ -117,6 +117,9 @@ extension Whisper {
         private var phaseBeforeHold: Phase = .idle
         private var textBeforeHold = ""
         private var targetBeforeHold: Target?
+        /// The take is a second take in the client: an error in it returns to
+        /// the text being edited instead of clearing it.
+        private var errorRestoresEditing = false
 
         private var prepareTask: Task<Void, Never>?
         private var endTask: Task<Void, Never>?
@@ -171,6 +174,7 @@ extension Whisper {
             textBeforeHold = text
             targetBeforeHold = target
             livePrefix = newTarget == .dictationClient ? text : ""
+            errorRestoresEditing = newTarget == .dictationClient && phaseBeforeHold == .editing
 
             // The model check runs before anything touches the mic.
             let path = defaults.string(forKey: Settings.modelPathKey) ?? ""
@@ -253,6 +257,7 @@ extension Whisper {
             }
             guard takeActive, !ending else { return }
             endTake()
+            errorRestoresEditing = false
             phase = phaseBeforeHold
             text = textBeforeHold
             target = targetBeforeHold
@@ -279,6 +284,7 @@ extension Whisper {
                 endTake()
             }
             ignoringHold = false
+            errorRestoresEditing = false
             resetToIdle()
         }
 
@@ -367,6 +373,7 @@ extension Whisper {
             let final = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             let kind = takeTarget
             endTake()
+            errorRestoresEditing = false
 
             switch kind {
             case let .pane(surfaceID, isAgent):
@@ -428,11 +435,21 @@ extension Whisper {
             capture.stop()
         }
 
+        /// Shows `reason`, records it as the last attempt, and — unless it is
+        /// `paneGone` — clears it after `errorDisplay`: to `.idle`, or, for a
+        /// failed second take in the client, back to `.editing` with the text
+        /// and target exactly as they were before that hold.
         private func fail(_ reason: ErrorReason) {
             if takeActive {
                 endTake()
             }
             stopCapture()
+            let restore = errorRestoresEditing ? (text: textBeforeHold, target: targetBeforeHold) : nil
+            errorRestoresEditing = false
+            if let restore {
+                text = restore.text
+                target = restore.target
+            }
             let message = reason.message
             phase = .error(message)
             defaults.set(message, forKey: Settings.lastAttemptKey)
@@ -442,7 +459,13 @@ extension Whisper {
             clearTask = Task { [weak self, errorDisplay] in
                 try? await Task.sleep(for: errorDisplay)
                 guard !Task.isCancelled, let self, case .error = phase else { return }
-                resetToIdle()
+                if let restore {
+                    text = restore.text
+                    target = restore.target
+                    phase = .editing
+                } else {
+                    resetToIdle()
+                }
             }
         }
 

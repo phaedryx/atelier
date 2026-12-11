@@ -453,6 +453,22 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(delivery.events, [])
     }
 
+    func testErrorDuringClientTakeRestoresEditingText() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        transcriber.enqueue(.failure(Whisper.ClientError.interrupted))
+        controller.holdBegan(target: .dictationClient)
+        await controller.preparation()
+        capture.emit([0.4])
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.client(.interrupted).message))
+        await eventually { self.controller.phase == .editing }
+        XCTAssertEqual(controller.phase, .editing, "the error gives way to the text the user was editing")
+        XCTAssertEqual(controller.text, "hello")
+        XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: false))
+        XCTAssertEqual(delivery.events, [])
+    }
+
     func testPrepareFailureStopsCaptureAndShowsError() async {
         transcriber.prepareError = Whisper.ClientError.service("bad weights")
         controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
