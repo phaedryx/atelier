@@ -21,9 +21,16 @@ final class WhisperModelCheckTests: XCTestCase {
         try fm.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
-    private func touch(_ url: URL) throws {
+    private func touch(_ url: URL, contents: String = "{}") throws {
         try mkdir(url.deletingLastPathComponent())
-        XCTAssertTrue(fm.createFile(atPath: url.path, contents: Data("{}".utf8)))
+        XCTAssertTrue(fm.createFile(atPath: url.path, contents: Data(contents.utf8)))
+    }
+
+    /// A loadable tokenizer: WhisperKit needs `tokenizer.json` and
+    /// `tokenizer_config.json` side by side, or it falls back to the Hub.
+    private func addTokenizer(in directory: URL) throws {
+        try touch(directory.appendingPathComponent("tokenizer.json"))
+        try touch(directory.appendingPathComponent("tokenizer_config.json"))
     }
 
     private func addComponents(_ model: URL, ext: String = "mlmodelc", except: String? = nil) throws {
@@ -37,16 +44,31 @@ final class WhisperModelCheckTests: XCTestCase {
         let model: URL
     }
 
-    /// `…/huggingface/models/argmaxinc/whisperkit-coreml/openai_whisper-tiny`
-    private func defaultLayout(tokenizer: Bool = true, componentsExt: String = "mlmodelc", except: String? = nil) throws -> Layout {
+    /// `…/huggingface/models/argmaxinc/whisperkit-coreml/<name>`, with the
+    /// tokenizer where WhisperKit's Hub layout puts it for `tokenizerRepo`.
+    private func defaultLayout(
+        name: String = "openai_whisper-tiny",
+        tokenizerRepo: String? = "openai/whisper-tiny",
+        componentsExt: String = "mlmodelc",
+        except: String? = nil
+    ) throws -> Layout {
         let hf = root.appendingPathComponent("huggingface")
-        let model = hf.appendingPathComponent("models/argmaxinc/whisperkit-coreml/openai_whisper-tiny")
+        let model = hf.appendingPathComponent("models/argmaxinc/whisperkit-coreml/\(name)")
         try mkdir(model)
         try addComponents(model, ext: componentsExt, except: except)
-        if tokenizer {
-            try touch(hf.appendingPathComponent("models/openai/whisper-tiny/tokenizer.json"))
+        if let tokenizerRepo {
+            try addTokenizer(in: hf.appendingPathComponent("models/\(tokenizerRepo)"))
         }
         return Layout(hfBase: hf, model: model)
+    }
+
+    private func accepts(_ l: Layout, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(
+            Whisper.ModelCheck.evaluate(modelDirectory: l.model),
+            .success(.init(modelPath: l.model.path, tokenizerFolder: l.hfBase.path)),
+            file: file,
+            line: line
+        )
     }
 
     func testAcceptsDefaultLayoutAndResolvesHuggingfaceBase() throws {
@@ -63,7 +85,7 @@ final class WhisperModelCheckTests: XCTestCase {
             let model = sub.appendingPathComponent("huggingface/models/argmaxinc/whisperkit-coreml/openai_whisper-tiny")
             try mkdir(model)
             try addComponents(model, except: name)
-            try touch(sub.appendingPathComponent("huggingface/models/openai/whisper-tiny/tokenizer.json"))
+            try addTokenizer(in: sub.appendingPathComponent("huggingface/models/openai/whisper-tiny"))
             XCTAssertEqual(
                 Whisper.ModelCheck.evaluate(modelDirectory: model),
                 .failure(.missingComponent(name)),
@@ -81,8 +103,8 @@ final class WhisperModelCheckTests: XCTestCase {
     }
 
     func testTokenizerInsideModelDirectoryIsAccepted() throws {
-        let l = try defaultLayout(tokenizer: false)
-        try touch(l.model.appendingPathComponent("tokenizer.json"))
+        let l = try defaultLayout(tokenizerRepo: nil)
+        try addTokenizer(in: l.model)
         XCTAssertEqual(
             Whisper.ModelCheck.evaluate(modelDirectory: l.model),
             .success(.init(modelPath: l.model.path, tokenizerFolder: l.model.path))
@@ -90,8 +112,8 @@ final class WhisperModelCheckTests: XCTestCase {
     }
 
     func testTokenizerUnderModelDirectoryVariantPathIsAccepted() throws {
-        let l = try defaultLayout(tokenizer: false)
-        try touch(l.model.appendingPathComponent("models/openai/whisper-tiny/tokenizer.json"))
+        let l = try defaultLayout(tokenizerRepo: nil)
+        try addTokenizer(in: l.model.appendingPathComponent("models/openai/whisper-tiny"))
         XCTAssertEqual(
             Whisper.ModelCheck.evaluate(modelDirectory: l.model),
             .success(.init(modelPath: l.model.path, tokenizerFolder: l.model.path))
@@ -99,8 +121,8 @@ final class WhisperModelCheckTests: XCTestCase {
     }
 
     func testTokenizerDirectlyInHuggingfaceBaseIsAccepted() throws {
-        let l = try defaultLayout(tokenizer: false)
-        try touch(l.hfBase.appendingPathComponent("tokenizer.json"))
+        let l = try defaultLayout(tokenizerRepo: nil)
+        try addTokenizer(in: l.hfBase)
         XCTAssertEqual(
             Whisper.ModelCheck.evaluate(modelDirectory: l.model),
             .success(.init(modelPath: l.model.path, tokenizerFolder: l.hfBase.path))
@@ -108,8 +130,84 @@ final class WhisperModelCheckTests: XCTestCase {
     }
 
     func testMissingTokenizerFails() throws {
-        let l = try defaultLayout(tokenizer: false)
+        let l = try defaultLayout(tokenizerRepo: nil)
         XCTAssertEqual(Whisper.ModelCheck.evaluate(modelDirectory: l.model), .failure(.tokenizerNotFound))
+    }
+
+    // MARK: - Which tokenizer WhisperKit will look for
+
+    /// WhisperKit names the tokenizer from the model's dimensions, not its
+    /// directory: a turbo model is large-v3 and uses large-v3's tokenizer.
+    func testTurboModelUsesLargeV3Tokenizer() throws {
+        try accepts(defaultLayout(name: "openai_whisper-large-v3-v20240930_turbo", tokenizerRepo: "openai/whisper-large-v3"))
+    }
+
+    func testSizeSuffixedModelUsesItsBaseVariantTokenizer() throws {
+        try accepts(defaultLayout(name: "openai_whisper-large-v3_947MB", tokenizerRepo: "openai/whisper-large-v3"))
+    }
+
+    func testDistilLargeV3UsesLargeV3Tokenizer() throws {
+        try accepts(defaultLayout(name: "distil-whisper_distil-large-v3_turbo", tokenizerRepo: "openai/whisper-large-v3"))
+    }
+
+    /// Large v1 and v2 share a vocabulary and an encoder width, so WhisperKit
+    /// reads both as large-v2.
+    func testLargeV2UsesLargeV2Tokenizer() throws {
+        try accepts(defaultLayout(name: "openai_whisper-large-v2_turbo_955MB", tokenizerRepo: "openai/whisper-large-v2"))
+    }
+
+    func testEnglishOnlyModelUsesEnglishTokenizer() throws {
+        try accepts(defaultLayout(name: "openai_whisper-tiny.en", tokenizerRepo: "openai/whisper-tiny.en"))
+    }
+
+    func testEnglishOnlyModelDoesNotUseMultilingualTokenizer() throws {
+        let l = try defaultLayout(name: "openai_whisper-base.en", tokenizerRepo: "openai/whisper-base")
+        XCTAssertEqual(Whisper.ModelCheck.evaluate(modelDirectory: l.model), .failure(.tokenizerNotFound))
+    }
+
+    /// When the compiled model carries its shapes, they decide, exactly as
+    /// WhisperKit's `detectVariant` does — whatever the directory is called.
+    func testModelMetadataDimensionsWinOverTheName() throws {
+        let l = try defaultLayout(name: "my-renamed-model", tokenizerRepo: "openai/whisper-small.en")
+        try touch(
+            l.model.appendingPathComponent("TextDecoder.mlmodelc/metadata.json"),
+            contents: #"[{"outputSchema":[{"name":"logits","shape":"[1, 1, 51864]"}]}]"#
+        )
+        try touch(
+            l.model.appendingPathComponent("AudioEncoder.mlmodelc/metadata.json"),
+            contents: #"[{"outputSchema":[{"name":"encoder_output_embeds","shape":"[1, 768, 1, 1500]"}]}]"#
+        )
+        accepts(l)
+    }
+
+    /// Candidates are tried in WhisperKit's order: the Hub layout under the
+    /// tokenizer folder first, then that folder, then the model directory.
+    func testFirstCandidateWinsWhenTwoHoldATokenizer() throws {
+        let l = try defaultLayout()
+        try addTokenizer(in: l.model)
+        accepts(l)
+    }
+
+    // MARK: - The tokenizer must load, not just exist
+
+    /// WhisperKit falls back to a Hub download when the local tokenizer fails
+    /// to load, so an unreadable one must fail the check.
+    func testEmptyTokenizerJSONFails() throws {
+        let l = try defaultLayout()
+        try touch(l.hfBase.appendingPathComponent("models/openai/whisper-tiny/tokenizer.json"), contents: "")
+        XCTAssertEqual(Whisper.ModelCheck.evaluate(modelDirectory: l.model), .failure(.tokenizerUnreadable))
+    }
+
+    func testCorruptTokenizerJSONFails() throws {
+        let l = try defaultLayout()
+        try touch(l.hfBase.appendingPathComponent("models/openai/whisper-tiny/tokenizer.json"), contents: "{\"model\":")
+        XCTAssertEqual(Whisper.ModelCheck.evaluate(modelDirectory: l.model), .failure(.tokenizerUnreadable))
+    }
+
+    func testMissingTokenizerConfigFails() throws {
+        let l = try defaultLayout()
+        try fm.removeItem(at: l.hfBase.appendingPathComponent("models/openai/whisper-tiny/tokenizer_config.json"))
+        XCTAssertEqual(Whisper.ModelCheck.evaluate(modelDirectory: l.model), .failure(.tokenizerUnreadable))
     }
 
     func testFileInsteadOfDirectoryFails() throws {
@@ -127,6 +225,7 @@ final class WhisperModelCheckTests: XCTestCase {
         XCTAssertEqual(Whisper.ModelCheck.Failure.missingComponent("AudioEncoder").message, "No AudioEncoder in this directory.")
         XCTAssertFalse(Whisper.ModelCheck.Failure.notADirectory.message.isEmpty)
         XCTAssertFalse(Whisper.ModelCheck.Failure.tokenizerNotFound.message.isEmpty)
+        XCTAssertFalse(Whisper.ModelCheck.Failure.tokenizerUnreadable.message.isEmpty)
     }
 
     // MARK: - Status (the Settings caption and whether Enable is allowed)

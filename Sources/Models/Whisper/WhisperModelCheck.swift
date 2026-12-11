@@ -14,6 +14,9 @@ extension Whisper {
             case notADirectory
             case missingComponent(String)
             case tokenizerNotFound
+            /// A tokenizer was found but would not load, which WhisperKit
+            /// answers with a Hub download rather than an error.
+            case tokenizerUnreadable
         }
 
         static let components = ["MelSpectrogram", "AudioEncoder", "TextDecoder"]
@@ -33,24 +36,135 @@ extension Whisper {
                 }
             }
 
-            let dirName = modelDirectory.lastPathComponent
-            let variant = dirName.hasPrefix("openai_") ? String(dirName.dropFirst("openai_".count)) : dirName
+            let repo = tokenizerRepo(for: modelDirectory, fileManager: fileManager)
             // …/huggingface/models/<org>/<repo>/<model>: the 4th ancestor is the huggingface base.
             var base = modelDirectory
             for _ in 0 ..< 4 {
                 base = base.deletingLastPathComponent()
             }
 
-            let candidates: [(file: URL, folder: URL)] = [
-                (base.appendingPathComponent("models/openai/\(variant)/tokenizer.json"), base),
-                (base.appendingPathComponent("tokenizer.json"), base),
-                (modelDirectory.appendingPathComponent("tokenizer.json"), modelDirectory),
-                (modelDirectory.appendingPathComponent("models/openai/\(variant)/tokenizer.json"), modelDirectory),
+            // WhisperKit's search order (`ModelUtilities.loadTokenizer`): the Hub
+            // layout under the tokenizer folder, that folder itself, then the model
+            // directory and the Hub layout under it. It takes the first that has a
+            // tokenizer.json and does not look further if that one fails to load.
+            let candidates: [(directory: URL, folder: URL)] = [
+                (base.appendingPathComponent("models/\(repo)"), base),
+                (base, base),
+                (modelDirectory, modelDirectory),
+                (modelDirectory.appendingPathComponent("models/\(repo)"), modelDirectory),
             ]
-            guard let hit = candidates.first(where: { fileManager.fileExists(atPath: $0.file.path) }) else {
+            guard let hit = candidates.first(where: {
+                fileManager.fileExists(atPath: $0.directory.appendingPathComponent("tokenizer.json").path)
+            }) else {
                 return .failure(.tokenizerNotFound)
             }
+            // A tokenizer that fails to load sends WhisperKit to the Hub, so it
+            // must parse here. tokenizer_config.json is required by the same load.
+            guard ["tokenizer.json", "tokenizer_config.json"].allSatisfy({
+                isJSONObject(at: hit.directory.appendingPathComponent($0), fileManager: fileManager)
+            }) else {
+                return .failure(.tokenizerUnreadable)
+            }
             return .success(Resolved(modelPath: modelDirectory.path, tokenizerFolder: hit.folder.path))
+        }
+
+        private static func isJSONObject(at url: URL, fileManager: FileManager) -> Bool {
+            guard let data = fileManager.contents(atPath: url.path),
+                  let object = try? JSONSerialization.jsonObject(with: data)
+            else { return false }
+            return object is [String: Any]
+        }
+
+        // MARK: - Which tokenizer WhisperKit looks for
+
+        /// The Hub repo id of the tokenizer WhisperKit will load for this model,
+        /// e.g. `openai/whisper-large-v3`.
+        ///
+        /// WhisperKit ignores the directory name: `loadTokenizerIfNeeded` reads
+        /// the decoder's vocabulary size and the encoder's width, maps them to a
+        /// variant (`ModelUtilities.detectVariant`) and the variant to a repo
+        /// (`tokenizerNameForVariant`). This mirrors both. The dimensions come
+        /// from the compiled models' `metadata.json` when present; an
+        /// `.mlpackage` has none, so the name is read for the same two facts —
+        /// size and English-only — instead.
+        static func tokenizerRepo(for modelDirectory: URL, fileManager: FileManager = .default) -> String {
+            let variant = metadataVariant(modelDirectory, fileManager: fileManager)
+                ?? nameVariant(modelDirectory.lastPathComponent)
+            return "openai/whisper-\(variant)"
+        }
+
+        /// `detectVariant(logitsDim:encoderDim:)`, returning the repo suffix.
+        static func variant(logitsDim: Int, encoderDim: Int) -> String {
+            switch logitsDim {
+            case 51865:
+                switch encoderDim {
+                case 384: "tiny"
+                case 512: "base"
+                case 768: "small"
+                case 1024: "medium"
+                case 1280: "large-v2" // v1 too
+                default: "base"
+                }
+            case 51864:
+                switch encoderDim {
+                case 384: "tiny.en"
+                case 512: "base.en"
+                case 768: "small.en"
+                case 1024: "medium.en"
+                default: "base.en"
+                }
+            case 51866:
+                "large-v3"
+            default:
+                "base"
+            }
+        }
+
+        /// The same facts read from a name such as
+        /// `openai_whisper-large-v3-v20240930_turbo_632MB` or
+        /// `distil-whisper_distil-large-v3`: every large-v3 derivative
+        /// (turbo, distil, dated) shares large-v3's vocabulary, and v1 and v2
+        /// are one variant to WhisperKit. A name that says nothing gets
+        /// WhisperKit's own default, base.
+        static func nameVariant(_ name: String) -> String {
+            let name = name.lowercased()
+            if name.contains("large-v3") {
+                return "large-v3"
+            }
+            if name.contains("large") {
+                return "large-v2"
+            }
+            let english = name.contains(".en")
+            for size in ["medium", "small", "base", "tiny"] where name.contains(size) {
+                return english ? "\(size).en" : size
+            }
+            return english ? "base.en" : "base"
+        }
+
+        private static func metadataVariant(_ modelDirectory: URL, fileManager: FileManager) -> String? {
+            guard let logits = outputDimension(
+                modelDirectory.appendingPathComponent("TextDecoder.mlmodelc/metadata.json"),
+                named: "logits", position: 2, fileManager: fileManager
+            ), let embed = outputDimension(
+                modelDirectory.appendingPathComponent("AudioEncoder.mlmodelc/metadata.json"),
+                named: "encoder_output_embeds", position: 1, fileManager: fileManager
+            ) else { return nil }
+            return variant(logitsDim: logits, encoderDim: embed)
+        }
+
+        /// One dimension of a named output in a compiled model's metadata.json,
+        /// whose shape is a string such as `"[1, 1, 51865]"`.
+        private static func outputDimension(_ url: URL, named name: String, position: Int, fileManager: FileManager) -> Int? {
+            guard let data = fileManager.contents(atPath: url.path),
+                  let models = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
+                  let outputs = models.first?["outputSchema"] as? [[String: Any]],
+                  let shape = outputs.first(where: { $0["name"] as? String == name })?["shape"] as? String
+            else { return nil }
+            let dims = shape
+                .trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+                .split(separator: ",")
+                .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            return dims.indices.contains(position) ? dims[position] : nil
         }
     }
 }
@@ -64,6 +178,8 @@ extension Whisper.ModelCheck.Failure {
             String(format: NSLocalizedString("No %@ in this directory.", comment: "Whisper model check failure; the argument is a model component name"), name)
         case .tokenizerNotFound:
             NSLocalizedString("No tokenizer.json found for this model.", comment: "Whisper model check failure")
+        case .tokenizerUnreadable:
+            NSLocalizedString("The tokenizer for this model is unreadable or incomplete.", comment: "Whisper model check failure")
         }
     }
 }

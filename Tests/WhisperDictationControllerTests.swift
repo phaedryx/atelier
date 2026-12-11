@@ -169,7 +169,9 @@ final class WhisperDictationControllerTests: XCTestCase {
                 withIntermediateDirectories: true
             )
         }
-        FileManager.default.createFile(atPath: model.appendingPathComponent("tokenizer.json").path, contents: Data())
+        for file in ["tokenizer.json", "tokenizer_config.json"] {
+            FileManager.default.createFile(atPath: model.appendingPathComponent(file).path, contents: Data("{}".utf8))
+        }
         defaults.set(model.path, forKey: Whisper.Settings.modelPathKey)
         makeController()
     }

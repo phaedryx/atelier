@@ -798,6 +798,7 @@
 "Not a directory." = "Not a directory.";
 "No %@ in this directory." = "No %@ in this directory.";
 "No tokenizer.json found for this model." = "No tokenizer.json found for this model.";
+"The tokenizer for this model is unreadable or incomplete." = "The tokenizer for this model is unreadable or incomplete.";
 "Choose a model directory in Settings." = "Choose a model directory in Settings.";
 "The model failed to load: %@" = "The model failed to load: %@";
 "The microphone could not start." = "The microphone could not start.";
