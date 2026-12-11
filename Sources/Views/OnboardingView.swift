@@ -98,11 +98,16 @@ struct OnboardingView: View {
                     }
 
                     Form {
-                        HStack(spacing: 8) {
-                            Text("Add a project")
-                            Spacer()
-                            shortcutBadge(symbols: ["command", "shift"], text: "N")
+                        Button {
+                            NotificationCenter.default.post(name: .chooseProjectDirectory, object: nil)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text("Add a project")
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         HStack(spacing: 8) {
                             Text("Or drag a directory to the sidebar")
                             Spacer()

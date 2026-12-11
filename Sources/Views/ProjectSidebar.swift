@@ -73,6 +73,7 @@ func projectBaseDirectory(from setting: String) -> URL? {
 
 extension Notification.Name {
     static let addProject = Notification.Name("atelier.addProject")
+    static let chooseProjectDirectory = Notification.Name("atelier.chooseProjectDirectory")
     static let addNew = Notification.Name("atelier.addNew")
 }
 
@@ -641,6 +642,9 @@ struct ProjectSidebar: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .addProject)) { _ in
                 showingAddProjectChoice = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .chooseProjectDirectory)) { _ in
+                openDirectoryPicker()
             }
             // The object, when present, is the `bypassPermissions` choice the add
             // menu's two variants make; the palette posts it for those two rows.
