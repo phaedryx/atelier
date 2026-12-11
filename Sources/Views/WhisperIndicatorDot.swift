@@ -1,4 +1,4 @@
-// ABOUTME: The dictation indicator dot: amber while the model loads, red while recording or transcribing.
+// ABOUTME: The dictation indicator dot: amber while the model loads, red while recording, orange on error.
 // ABOUTME: Wordless by design; an error's reason is the dot's tooltip and nothing else.
 
 import SwiftUI
@@ -17,6 +17,16 @@ enum WhisperIndicatorStyle: Equatable {
         case .recording: .solidRed
         case .transcribing: .pulsingRed
         case .error: .warning
+        }
+    }
+
+    /// The dot's fill; nil when nothing is drawn.
+    var color: Color? {
+        switch self {
+        case .hidden: nil
+        case .flashingAmber: .orange
+        case .solidRed, .pulsingRed: .red
+        case .warning: .orange
         }
     }
 }
@@ -59,7 +69,7 @@ struct WhisperIndicatorDot: View {
         case .flashingAmber:
             // A hard-ish on/off at about 2.5 Hz: "busy, not listening yet".
             Circle()
-                .fill(Color.orange)
+                .fill(style.color ?? .clear)
                 .frame(width: Self.diameter, height: Self.diameter)
                 .opacity(sin(time * 2 * .pi * 2.5) > 0 ? 1 : 0.25)
         case .solidRed:
@@ -67,21 +77,21 @@ struct WhisperIndicatorDot: View {
                 // RMS of speech sits well under 0.3, so the square root
                 // spreads the quiet end across the ring's travel.
                 Circle()
-                    .stroke(Color.red.opacity(0.5), lineWidth: 1.5)
+                    .stroke((style.color ?? .clear).opacity(0.5), lineWidth: 1.5)
                     .frame(width: ringDiameter, height: ringDiameter)
                 Circle()
-                    .fill(Color.red)
+                    .fill(style.color ?? .clear)
                     .frame(width: Self.diameter, height: Self.diameter)
             }
         case .pulsingRed:
             // A slow breath, about 0.8 Hz.
             Circle()
-                .fill(Color.red)
+                .fill(style.color ?? .clear)
                 .frame(width: Self.diameter, height: Self.diameter)
                 .opacity(0.45 + 0.55 * (0.5 + 0.5 * sin(time * 2 * .pi * 0.8)))
         case .warning:
             Circle()
-                .fill(Color.yellow)
+                .fill(style.color ?? .clear)
                 .frame(width: Self.diameter, height: Self.diameter)
         }
     }

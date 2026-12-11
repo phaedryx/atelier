@@ -821,6 +821,7 @@
 "Model files and tokenizer found" = "Model files and tokenizer found";
 "Choose a WhisperKit model directory" = "Choose a WhisperKit model directory";
 "Hold key" = "Hold key";
+"Hold" = "Hold";
 "Send on release" = "Send on release";
 "Send and submit when you let go. Off: edit, then Enter." = "Send and submit when you let go. Off: edit, then Enter.";
 "Try it" = "Try it";
