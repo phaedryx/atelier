@@ -20,7 +20,10 @@ final class WhisperService: NSObject, WhisperServiceProtocol {
 
     func transcribe(samples: Data, reply: @escaping @Sendable (String?, String?) -> Void) {
         let engine = engine
-        let floats = samples.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        guard let floats = WhisperWire.decode(samples) else {
+            reply(nil, "Malformed audio: \(samples.count) bytes is not a whole number of samples.")
+            return
+        }
         Task {
             do {
                 try await reply(engine.transcribe(floats), nil)
@@ -28,6 +31,12 @@ final class WhisperService: NSObject, WhisperServiceProtocol {
                 reply(nil, error.localizedDescription)
             }
         }
+    }
+
+    /// Not routed through the engine: its serial chain is what a hung call blocks.
+    /// launchd relaunches the service on the next connection.
+    func shutdown() {
+        exit(0)
     }
 }
 

@@ -1,4 +1,4 @@
-// ABOUTME: XPC interface between Atelier and the AtelierWhisper service.
+// ABOUTME: XPC interface between Atelier and the AtelierWhisper service, plus the sample wire format.
 // ABOUTME: Compiled into both targets; top-level because the ObjC runtime needs a plain name.
 
 import Foundation
@@ -6,6 +6,32 @@ import Foundation
 @objc protocol WhisperServiceProtocol {
     /// nil on success, else a human-readable reason.
     func prepare(modelPath: String, tokenizerFolder: String, reply: @escaping @Sendable (String?) -> Void)
-    /// samples: Float32 PCM, 16 kHz mono, native byte order. (text, error) — exactly one non-nil.
+    /// samples: `WhisperWire.encode` output. (text, error) — exactly one non-nil.
     func transcribe(samples: Data, reply: @escaping @Sendable (String?, String?) -> Void)
+    /// Exits the service process. Deliberately outside the engine's serial chain: it is how
+    /// the app recovers a service stuck behind a hung WhisperKit call, since invalidating the
+    /// connection leaves launchd's process — and its blocked chain — in place for the next one.
+    func shutdown()
+}
+
+/// How samples travel over XPC: Float32, native byte order, packed. Lives here rather than
+/// under `Whisper` because this file is the only one both targets compile; `Whisper.encode`
+/// and `Whisper.decode` forward to it so the app and the service cannot drift apart.
+enum WhisperWire {
+    static func encode(_ samples: [Float]) -> Data {
+        samples.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    /// nil when the byte count is not a whole number of samples. Copies rather than binds,
+    /// because `Data` — a slice especially — promises no Float alignment.
+    static func decode(_ data: Data) -> [Float]? {
+        let stride = MemoryLayout<Float>.size
+        guard data.count.isMultiple(of: stride) else { return nil }
+        let count = data.count / stride
+        return [Float](unsafeUninitializedCapacity: count) { buffer, initialized in
+            // copyBytes returns bytes, not elements; the guard above makes them agree.
+            _ = data.copyBytes(to: buffer)
+            initialized = count
+        }
+    }
 }
