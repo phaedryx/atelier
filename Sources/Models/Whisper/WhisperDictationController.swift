@@ -1,0 +1,464 @@
+// ABOUTME: The hold-to-speak flow: model check, mic, partials, release, and delivery to the key-down target.
+// ABOUTME: Drives the Dictation Client's phases; only committed text ever reaches a terminal surface.
+
+import Combine
+import Foundation
+
+extension Whisper {
+    /// What the Dictation Client and the indicator dot show.
+    enum Phase: Equatable {
+        /// Nothing is happening.
+        case idle
+        /// The hold began and the mic is starting, but no audio has arrived:
+        /// nothing is visible, because the indicator turns on with the mic.
+        case arming
+        /// Audio is arriving and buffering while the model is still loading.
+        case preparing
+        case recording
+        /// Key released; the tail is being captured and the final pass run.
+        case transcribing
+        /// The transcript is in the client for review: Enter commits, Esc discards.
+        case editing
+        case error(String)
+    }
+
+    /// One controller for the app: the key monitor drives it through
+    /// `WhisperHoldHandling`, the Dictation Client and the Try-it field read it.
+    ///
+    /// A *take* is one hold. Every asynchronous callback — a sample hop, a
+    /// partial, prepare finishing, the release flow — carries the number of the
+    /// take that started it and is dropped if that take has since ended, so a
+    /// late callback can never write into a newer take or a settled phase.
+    @MainActor final class DictationController: ObservableObject, WhisperHoldHandling {
+        /// Why a take failed. The phase carries only the message; this keeps
+        /// the one decision that depends on the kind of failure — whether it
+        /// clears itself — off the localized wording.
+        enum ErrorReason: Equatable {
+            case noModel
+            case modelCheck(ModelCheck.Failure)
+            case modelLoad(String)
+            case microphone
+            case noSpeech
+            case paneGone
+            case client(ClientError)
+            case other(String)
+
+            var message: String {
+                switch self {
+                case .noModel:
+                    NSLocalizedString("Choose a model directory in Settings.", comment: "Whisper dictation error")
+                case let .modelCheck(failure):
+                    failure.message
+                case let .modelLoad(detail):
+                    String(
+                        format: NSLocalizedString("The model failed to load: %@", comment: "Whisper dictation error; the argument is the service's reason"),
+                        detail
+                    )
+                case .microphone:
+                    NSLocalizedString("The microphone could not start.", comment: "Whisper dictation error")
+                case .noSpeech:
+                    NSLocalizedString("No speech detected.", comment: "Whisper dictation error")
+                case .paneGone:
+                    NSLocalizedString("The terminal pane is gone.", comment: "Whisper dictation error")
+                case let .client(.service(detail)):
+                    String(
+                        format: NSLocalizedString("Transcription failed: %@", comment: "Whisper dictation error; the argument is the service's reason"),
+                        detail
+                    )
+                case .client(.interrupted):
+                    NSLocalizedString("The transcription service stopped unexpectedly.", comment: "Whisper dictation error")
+                case .client(.deadlineExceeded):
+                    NSLocalizedString("Transcription took too long.", comment: "Whisper dictation error")
+                case let .other(detail):
+                    detail
+                }
+            }
+
+            /// A gone pane keeps its text on screen until the user dismisses
+            /// it, so the transcript can be copied rather than lost.
+            var clearsItself: Bool {
+                self != .paneGone
+            }
+        }
+
+        @Published private(set) var phase: Phase = .idle
+        /// The live or editing text, for the Dictation Client or the Try-it field.
+        @Published var text = ""
+        @Published private(set) var level: Float = 0
+        /// Where a commit goes. Set at key-down for a pane or the Try-it field;
+        /// a `.dictationClient` take leaves it alone, so it stays the pane the
+        /// first take was aimed at.
+        @Published private(set) var target: Target?
+
+        private let transcriber: any WhisperTranscribing
+        private let capture: any WhisperAudioCapturing
+        private let delivery: any WhisperDelivering
+        private let defaults: UserDefaults
+        private let errorDisplay: Duration
+        private let tailGrace: Duration
+        private let settleDelay: Duration
+        private let makeSession: @MainActor (any WhisperTranscribing) -> Session
+
+        private var take = 0
+        /// The take's own target, which for `.dictationClient` differs from `target`.
+        private var takeTarget: Target?
+        private var takeActive = false
+        /// The release flow is running: tail grace, settle, final pass.
+        private var ending = false
+        /// A hold that began while the previous take was ending; its end or
+        /// cancel is swallowed.
+        private var ignoringHold = false
+        private var prepared = false
+        private var captureRunning = false
+        private var session: Session?
+        /// Text the take's partials and final are appended to (a second take
+        /// in the client), empty otherwise.
+        private var livePrefix = ""
+        private var phaseBeforeHold: Phase = .idle
+        private var textBeforeHold = ""
+        private var targetBeforeHold: Target?
+
+        private var prepareTask: Task<Void, Never>?
+        private var endTask: Task<Void, Never>?
+        private var clearTask: Task<Void, Never>?
+
+        /// `tailGrace` keeps the mic open after key-up, because people let go
+        /// as they finish the last word. `settleDelay` follows `capture.stop()`
+        /// so sample hops the audio thread had already queued for the main
+        /// actor land in the buffer before the final pass reads it.
+        init(
+            transcriber: any WhisperTranscribing,
+            capture: any WhisperAudioCapturing,
+            delivery: any WhisperDelivering,
+            defaults: UserDefaults = .standard,
+            errorDisplay: Duration = .seconds(2),
+            tailGrace: Duration = .milliseconds(150),
+            settleDelay: Duration = .milliseconds(50),
+            makeSession: @escaping @MainActor (any WhisperTranscribing) -> Session = { Session(transcriber: $0) }
+        ) {
+            self.transcriber = transcriber
+            self.capture = capture
+            self.delivery = delivery
+            self.defaults = defaults
+            self.errorDisplay = errorDisplay
+            self.tailGrace = tailGrace
+            self.settleDelay = settleDelay
+            self.makeSession = makeSession
+        }
+
+        // MARK: - WhisperHoldHandling
+
+        func holdBegan(target newTarget: Target) {
+            // A hold while the previous take is still ending (tail grace or the
+            // final pass) is ignored: the old take finishes and delivers as
+            // normal. Cancelling it would throw away speech the user just gave,
+            // and queueing a second take behind it risks delivering twice.
+            if ending {
+                ignoringHold = true
+                return
+            }
+            // The hold machine ends a hold before beginning another; a second
+            // begin mid-take is not ours to interpret.
+            guard !takeActive else { return }
+            clearTask?.cancel()
+            clearTask = nil
+            if case .error = phase {
+                text = ""
+                target = nil
+            }
+
+            phaseBeforeHold = phase == .editing ? .editing : .idle
+            textBeforeHold = text
+            targetBeforeHold = target
+            livePrefix = newTarget == .dictationClient ? text : ""
+
+            // The model check runs before anything touches the mic.
+            let path = defaults.string(forKey: Settings.modelPathKey) ?? ""
+            guard !path.isEmpty else {
+                fail(.noModel)
+                return
+            }
+            let resolved: ModelCheck.Resolved
+            switch ModelCheck.evaluate(modelDirectory: URL(fileURLWithPath: path)) {
+            case let .failure(failure):
+                fail(.modelCheck(failure))
+                return
+            case let .success(value):
+                resolved = value
+            }
+
+            take &+= 1
+            let id = take
+            takeActive = true
+            takeTarget = newTarget
+            prepared = false
+            if newTarget != .dictationClient {
+                target = newTarget
+            }
+            let session = makeSession(transcriber)
+            session.onPartial = { [weak self] partial in
+                self?.received(partial: partial, take: id)
+            }
+            self.session = session
+            phase = .arming
+
+            // Prepare runs on every hold: it is idempotent in the service, and
+            // a service restarted after a missed deadline has lost its model.
+            prepareTask = Task { [weak self, transcriber] in
+                do {
+                    try await transcriber.prepare(modelPath: resolved.modelPath, tokenizerFolder: resolved.tokenizerFolder)
+                    self?.prepareSucceeded(take: id)
+                } catch {
+                    self?.prepareFailed(error, take: id)
+                }
+            }
+
+            do {
+                try capture.start { [weak self] samples, level in
+                    self?.received(samples: samples, level: level, take: id)
+                }
+                captureRunning = true
+            } catch {
+                fail(.microphone)
+            }
+        }
+
+        func holdEnded() {
+            if ignoringHold {
+                ignoringHold = false
+                return
+            }
+            guard takeActive, !ending else { return }
+            let id = take
+
+            guard phase != .arming else {
+                // Released before the mic delivered anything: an empty final.
+                stopCapture()
+                session?.cancel()
+                complete(final: "")
+                return
+            }
+
+            phase = .transcribing
+            ending = true
+            endTask = Task { [weak self] in
+                await self?.runRelease(take: id)
+            }
+        }
+
+        func holdCancelled() {
+            if ignoringHold {
+                ignoringHold = false
+                return
+            }
+            guard takeActive, !ending else { return }
+            endTake()
+            phase = phaseBeforeHold
+            text = textBeforeHold
+            target = targetBeforeHold
+        }
+
+        // MARK: - Dictation Client
+
+        /// Enter: the text goes into the key-down pane with no Return.
+        func commit() {
+            guard phase == .editing, case let .pane(surfaceID, _) = target else { return }
+            guard delivery.hasLiveSurface(surfaceID) else {
+                fail(.paneGone)
+                return
+            }
+            if !text.isEmpty {
+                delivery.sendText(text, to: surfaceID)
+            }
+            resetToIdle()
+        }
+
+        /// Esc or click-outside: nothing is sent.
+        func discard() {
+            if takeActive {
+                endTake()
+            }
+            ignoringHold = false
+            resetToIdle()
+        }
+
+        // MARK: - Awaitable hooks (tests)
+
+        /// Waits for the current take's prepare call to resolve.
+        func preparation() async {
+            await prepareTask?.value
+        }
+
+        /// Waits for the current release flow to deliver or fail.
+        func settle() async {
+            await endTask?.value
+        }
+
+        // MARK: - Take callbacks
+
+        private func received(samples: [Float], level: Float, take id: Int) {
+            guard id == take, let session else { return }
+            session.append(samples)
+            self.level = level
+            if phase == .arming {
+                if prepared {
+                    startRecording()
+                } else {
+                    phase = .preparing
+                }
+            }
+        }
+
+        private func received(partial: String, take id: Int) {
+            guard id == take, takeActive else { return }
+            text = Self.join(livePrefix, partial)
+        }
+
+        private func prepareSucceeded(take id: Int) {
+            guard id == take else { return }
+            prepared = true
+            if phase == .preparing {
+                startRecording()
+            }
+        }
+
+        private func prepareFailed(_ error: any Error, take id: Int) {
+            guard id == take else { return }
+            switch error {
+            case let ClientError.service(detail):
+                fail(.modelLoad(detail))
+            case let error as ClientError:
+                fail(.client(error))
+            default:
+                fail(.modelLoad(error.localizedDescription))
+            }
+        }
+
+        private func startRecording() {
+            phase = .recording
+            session?.start()
+        }
+
+        /// Tail grace, stop, settle, then the final pass, in that order.
+        private func runRelease(take id: Int) async {
+            try? await Task.sleep(for: tailGrace)
+            guard id == take else { return }
+            stopCapture()
+            try? await Task.sleep(for: settleDelay)
+            // The service must have the model before the final pass.
+            await prepareTask?.value
+            guard id == take, let session else { return }
+            do {
+                let final = try await session.finish()
+                guard id == take else { return }
+                complete(final: final)
+            } catch {
+                guard id == take else { return }
+                if let error = error as? ClientError {
+                    fail(.client(error))
+                } else {
+                    fail(.other(error.localizedDescription))
+                }
+            }
+        }
+
+        /// Routes a finished take by the target captured at its key-down.
+        private func complete(final raw: String) {
+            let final = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let kind = takeTarget
+            endTake()
+
+            switch kind {
+            case let .pane(surfaceID, isAgent):
+                guard defaults.bool(forKey: Settings.sendOnReleaseKey) else {
+                    text = final
+                    phase = .editing
+                    return
+                }
+                guard !final.isEmpty else {
+                    text = ""
+                    fail(.noSpeech)
+                    return
+                }
+                guard delivery.hasLiveSurface(surfaceID) else {
+                    text = final
+                    fail(.paneGone)
+                    return
+                }
+                if isAgent {
+                    delivery.typeAndSubmit(final, into: surfaceID) { [weak delivery] in
+                        delivery?.agentIsReady(surfaceID) ?? false
+                    }
+                } else {
+                    delivery.sendText(final, to: surfaceID)
+                    delivery.sendReturn(to: surfaceID)
+                }
+                resetToIdle()
+            case .dictationClient:
+                text = Self.join(livePrefix, final)
+                phase = .editing
+            case .tryItField:
+                text = final
+                target = nil
+                phase = .idle
+            case nil:
+                resetToIdle()
+            }
+        }
+
+        // MARK: - Teardown
+
+        /// Ends the current take without touching phase or text: the mic
+        /// stops, the session closes, and every callback it left behind is
+        /// now stale.
+        private func endTake() {
+            take &+= 1
+            takeActive = false
+            ending = false
+            takeTarget = nil
+            stopCapture()
+            session?.cancel()
+            session = nil
+            level = 0
+        }
+
+        private func stopCapture() {
+            guard captureRunning else { return }
+            captureRunning = false
+            capture.stop()
+        }
+
+        private func fail(_ reason: ErrorReason) {
+            if takeActive {
+                endTake()
+            }
+            stopCapture()
+            let message = reason.message
+            phase = .error(message)
+            defaults.set(message, forKey: Settings.lastAttemptKey)
+            clearTask?.cancel()
+            clearTask = nil
+            guard reason.clearsItself else { return }
+            clearTask = Task { [weak self, errorDisplay] in
+                try? await Task.sleep(for: errorDisplay)
+                guard !Task.isCancelled, let self, case .error = phase else { return }
+                resetToIdle()
+            }
+        }
+
+        private func resetToIdle() {
+            clearTask?.cancel()
+            clearTask = nil
+            text = ""
+            target = nil
+            phase = .idle
+        }
+
+        private static func join(_ prefix: String, _ addition: String) -> String {
+            let addition = addition.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prefix.isEmpty else { return addition }
+            guard !addition.isEmpty else { return prefix }
+            return prefix.last?.isWhitespace == true ? prefix + addition : prefix + " " + addition
+        }
+    }
+}

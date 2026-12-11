@@ -1,0 +1,471 @@
+// ABOUTME: Tests for Whisper.DictationController: phase transitions, tail audio, delivery by target, errors.
+// ABOUTME: Fakes stand in for the transcriber, the microphone and the terminal surfaces.
+
+@testable import Atelier
+import Combine
+import XCTest
+
+/// Prepare is held open until `releasePrepare` when `holdPrepare` is set; transcribe returns queued results.
+private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _transcribed: [[Float]] = []
+    private var _prepareCalls = 0
+    private var results: [Result<String, any Error>] = []
+    private var heldPrepare: CheckedContinuation<Void, any Error>?
+    private var _holdPrepare = false
+    private var _prepareError: (any Error)?
+    /// Returned once the queue is empty, so partials have something to show.
+    var fallback = "partial"
+
+    var transcribed: [[Float]] {
+        lock.withLock { _transcribed }
+    }
+
+    var prepareCalls: Int {
+        lock.withLock { _prepareCalls }
+    }
+
+    var holdPrepare: Bool {
+        get { lock.withLock { _holdPrepare } }
+        set { lock.withLock { _holdPrepare = newValue } }
+    }
+
+    var prepareError: (any Error)? {
+        get { lock.withLock { _prepareError } }
+        set { lock.withLock { _prepareError = newValue } }
+    }
+
+    func enqueue(_ result: Result<String, any Error>) {
+        lock.withLock { results.append(result) }
+    }
+
+    func prepare(modelPath _: String, tokenizerFolder _: String) async throws {
+        let (hold, error) = lock.withLock { () -> (Bool, (any Error)?) in
+            _prepareCalls += 1
+            return (_holdPrepare, _prepareError)
+        }
+        if let error {
+            throw error
+        }
+        guard hold else { return }
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock { heldPrepare = continuation }
+        }
+    }
+
+    func releasePrepare() {
+        let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+            defer { heldPrepare = nil }
+            return heldPrepare
+        }
+        continuation?.resume()
+    }
+
+    func transcribe(_ samples: [Float]) async throws -> String {
+        let result = lock.withLock { () -> Result<String, any Error> in
+            _transcribed.append(samples)
+            return results.isEmpty ? .success(fallback) : results.removeFirst()
+        }
+        return try result.get()
+    }
+}
+
+/// Records start/stop and hands the test the sample callback to drive.
+private final class FakeCapture: WhisperAudioCapturing {
+    var startCount = 0
+    var stopCount = 0
+    var startError: (any Error)?
+    var onSamples: (@MainActor ([Float], Float) -> Void)?
+    /// Samples whose main-actor hop was already queued when the tap came off.
+    var queuedOnStop: [Float]?
+
+    func prepare() throws {}
+
+    func start(onSamples: @escaping @MainActor ([Float], Float) -> Void) throws {
+        if let startError {
+            throw startError
+        }
+        startCount += 1
+        self.onSamples = onSamples
+    }
+
+    func stop() {
+        stopCount += 1
+        if let late = queuedOnStop, let onSamples {
+            queuedOnStop = nil
+            Task { @MainActor in onSamples(late, 0.1) }
+        }
+    }
+
+    @MainActor
+    func emit(_ samples: [Float], level: Float = 0.5) {
+        onSamples?(samples, level)
+    }
+}
+
+@MainActor
+private final class FakeDelivery: WhisperDelivering {
+    enum Event: Equatable {
+        case text(String, UUID)
+        case returnKey(UUID)
+        case typeAndSubmit(String, UUID)
+    }
+
+    var events: [Event] = []
+    var live: Set<UUID> = []
+    var ready: Set<UUID> = []
+    var lastWhileSafe: (@MainActor () -> Bool)?
+
+    func hasLiveSurface(_ id: UUID) -> Bool {
+        live.contains(id)
+    }
+
+    func sendText(_ text: String, to id: UUID) {
+        events.append(.text(text, id))
+    }
+
+    func sendReturn(to id: UUID) {
+        events.append(.returnKey(id))
+    }
+
+    func typeAndSubmit(_ text: String, into id: UUID, whileSafe: @escaping @MainActor () -> Bool) {
+        events.append(.typeAndSubmit(text, id))
+        lastWhileSafe = whileSafe
+    }
+
+    func agentIsReady(_ id: UUID) -> Bool {
+        ready.contains(id)
+    }
+}
+
+private struct Boom: Error {}
+
+@MainActor
+final class WhisperDictationControllerTests: XCTestCase {
+    private var transcriber: FakeTranscriber!
+    private var capture: FakeCapture!
+    private var delivery: FakeDelivery!
+    private var defaults: UserDefaults!
+    private var controller: Whisper.DictationController!
+    private var phases: [Whisper.Phase] = []
+    private var cancellables: Set<AnyCancellable> = []
+    private var modelRoot: URL!
+    private let pane = UUID()
+    /// Read when each take makes its session. Long by default so a partial can
+    /// never consume the transcript a test queued for the final pass.
+    private var partialInterval: Duration = .seconds(60)
+
+    override func setUp() async throws {
+        transcriber = FakeTranscriber()
+        capture = FakeCapture()
+        delivery = FakeDelivery()
+        delivery.live = [pane]
+        defaults = UserDefaults(suiteName: UUID().uuidString)
+        modelRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = modelRoot.appendingPathComponent("openai_whisper-tiny")
+        for name in Whisper.ModelCheck.components {
+            try FileManager.default.createDirectory(
+                at: model.appendingPathComponent("\(name).mlmodelc"),
+                withIntermediateDirectories: true
+            )
+        }
+        FileManager.default.createFile(atPath: model.appendingPathComponent("tokenizer.json").path, contents: Data())
+        defaults.set(model.path, forKey: Whisper.Settings.modelPathKey)
+        makeController()
+    }
+
+    override func tearDown() async throws {
+        cancellables = []
+        try? FileManager.default.removeItem(at: modelRoot)
+    }
+
+    /// Tail and settle waits are zero unless a test is about them.
+    private func makeController(tailGrace: Duration = .zero, settleDelay: Duration = .zero) {
+        cancellables = []
+        controller = Whisper.DictationController(
+            transcriber: transcriber,
+            capture: capture,
+            delivery: delivery,
+            defaults: defaults,
+            errorDisplay: .milliseconds(10),
+            tailGrace: tailGrace,
+            settleDelay: settleDelay,
+            makeSession: { [unowned self] in Whisper.Session(transcriber: $0, partialInterval: partialInterval) }
+        )
+        phases = []
+        controller.$phase.sink { [weak self] in self?.phases.append($0) }.store(in: &cancellables)
+    }
+
+    private func setSendOnRelease(_ on: Bool) {
+        defaults.set(on, forKey: Whisper.Settings.sendOnReleaseKey)
+    }
+
+    /// Runs one take that has reached `.recording` and been released, with `final` as the transcript.
+    private func take(_ target: Whisper.Target, final: String) async {
+        transcriber.enqueue(.success(final))
+        controller.holdBegan(target: target)
+        await controller.preparation()
+        capture.emit([0.1, 0.2])
+        controller.holdEnded()
+        await controller.settle()
+    }
+
+    /// Polls a condition the controller reaches through its own timers, for at most a second.
+    private func eventually(_ condition: @MainActor () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    // MARK: - Arming and the mic-live rule
+
+    func testArmingUntilFirstBufferThenRecording() async {
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        XCTAssertEqual(controller.phase, .arming, "nothing is visible until the mic delivers audio")
+        capture.emit([0.1])
+        XCTAssertEqual(phases, [.idle, .arming, .recording])
+        XCTAssertEqual(controller.level, 0.5)
+    }
+
+    func testFirstBufferWhilePreparingShowsPreparing() async {
+        transcriber.holdPrepare = true
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await eventually { self.transcriber.prepareCalls == 1 }
+        capture.emit([0.1])
+        XCTAssertEqual(controller.phase, .preparing)
+        transcriber.releasePrepare()
+        await controller.preparation()
+        XCTAssertEqual(phases, [.idle, .arming, .preparing, .recording])
+    }
+
+    func testCancelBeforeFirstBufferNeverLeavesArming() async {
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        controller.holdCancelled()
+        await controller.preparation()
+        XCTAssertEqual(phases, [.idle, .arming, .idle])
+        XCTAssertEqual(delivery.events, [])
+        XCTAssertEqual(capture.stopCount, 1)
+    }
+
+    func testHoldWithInvalidModelShowsErrorAndDoesNotStartCapture() {
+        defaults.set(modelRoot.appendingPathComponent("missing").path, forKey: Whisper.Settings.modelPathKey)
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        XCTAssertEqual(controller.phase, .error(Whisper.ModelCheck.Failure.notADirectory.message))
+        XCTAssertEqual(capture.startCount, 0)
+        XCTAssertEqual(transcriber.prepareCalls, 0)
+    }
+
+    // MARK: - Partials
+
+    func testPartialsNeverReachDelivery() async {
+        partialInterval = .milliseconds(5)
+        transcriber.fallback = "live words"
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([0.1, 0.2])
+        await eventually { self.controller.text == "live words" }
+        XCTAssertEqual(controller.text, "live words")
+        XCTAssertEqual(delivery.events, [])
+    }
+
+    // MARK: - Release
+
+    func testSendOnReleaseAgentPaneUsesTypeAndSubmit() async {
+        setSendOnRelease(true)
+        await take(.pane(surfaceID: pane, isAgent: true), final: "fix the build")
+        XCTAssertEqual(delivery.events, [.typeAndSubmit("fix the build", pane)])
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(controller.text, "")
+        XCTAssertEqual(capture.stopCount, 1)
+        XCTAssertEqual(delivery.lastWhileSafe?(), false, "the guard asks whether the agent is ready")
+        delivery.ready = [pane]
+        XCTAssertEqual(delivery.lastWhileSafe?(), true)
+    }
+
+    func testSendOnReleaseNonAgentPaneSendsExactlyOneReturn() async {
+        setSendOnRelease(true)
+        await take(.pane(surfaceID: pane, isAgent: false), final: "ls -la")
+        XCTAssertEqual(delivery.events, [.text("ls -la", pane), .returnKey(pane)])
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    func testSendOnReleaseOffOpensEditingWithoutSending() async {
+        await take(.pane(surfaceID: pane, isAgent: true), final: "hello there")
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "hello there")
+        XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: true))
+        XCTAssertEqual(delivery.events, [])
+    }
+
+    func testTryItFieldKeepsTextAndGoesIdle() async {
+        setSendOnRelease(true)
+        await take(.tryItField, final: "testing")
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(controller.text, "testing")
+        XCTAssertEqual(delivery.events, [])
+    }
+
+    func testReleaseWhileArmingIsAnEmptyFinal() async {
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "")
+        XCTAssertEqual(transcriber.transcribed, [], "nothing was captured, so nothing is transcribed")
+        XCTAssertEqual(capture.stopCount, 1)
+    }
+
+    // MARK: - Tail audio
+
+    func testChunkDeliveredAfterReleaseIsIncludedInFinal() async {
+        makeController(tailGrace: .milliseconds(1), settleDelay: .milliseconds(20))
+        transcriber.enqueue(.success("done"))
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([1])
+        controller.holdEnded()
+        XCTAssertEqual(capture.stopCount, 0, "the mic stays live through the tail grace")
+        XCTAssertEqual(controller.phase, .transcribing)
+        capture.emit([2])
+        capture.queuedOnStop = [3]
+        await controller.settle()
+        XCTAssertEqual(capture.stopCount, 1)
+        XCTAssertEqual(transcriber.transcribed.last, [1, 2, 3])
+    }
+
+    func testHoldBeganWhileTakeIsEndingIsIgnored() async {
+        makeController(tailGrace: .milliseconds(20))
+        setSendOnRelease(true)
+        transcriber.enqueue(.success("first"))
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([1])
+        controller.holdEnded()
+        let other = UUID()
+        controller.holdBegan(target: .pane(surfaceID: other, isAgent: false))
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(capture.startCount, 1)
+        XCTAssertEqual(delivery.events, [.text("first", pane), .returnKey(pane)])
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    // MARK: - Editing
+
+    func testCommitSendsTextWithoutReturn() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "git status")
+        controller.commit()
+        XCTAssertEqual(delivery.events, [.text("git status", pane)])
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(controller.text, "")
+        XCTAssertNil(controller.target)
+    }
+
+    func testDiscardSendsNothing() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "git status")
+        controller.discard()
+        XCTAssertEqual(delivery.events, [])
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(controller.text, "")
+        XCTAssertNil(controller.target)
+    }
+
+    func testCommitGoesToKeyDownTargetAfterFocusChange() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "first")
+        await take(.dictationClient, final: "second")
+        XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: false))
+        controller.commit()
+        XCTAssertEqual(delivery.events, [.text("first second", pane)])
+    }
+
+    func testCommitToDeadSurfaceSendsNothingAndKeepsText() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "keep me")
+        delivery.live = []
+        controller.commit()
+        XCTAssertEqual(delivery.events, [])
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.paneGone.message))
+        XCTAssertEqual(controller.text, "keep me")
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.paneGone.message),
+                       "a gone pane does not auto-clear: the text is the user's to copy")
+        controller.discard()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(controller.text, "")
+    }
+
+    func testSendOnReleaseToDeadSurfaceKeepsText() async {
+        setSendOnRelease(true)
+        delivery.live = []
+        await take(.pane(surfaceID: pane, isAgent: false), final: "lost?")
+        XCTAssertEqual(delivery.events, [])
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.paneGone.message))
+        XCTAssertEqual(controller.text, "lost?")
+    }
+
+    func testSecondTakeWhileEditingAppends() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        await take(.dictationClient, final: "world")
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "hello world")
+    }
+
+    func testCancelledSecondTakeKeepsEditingText() async {
+        transcriber.fallback = "noise"
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        partialInterval = .milliseconds(5)
+        controller.holdBegan(target: .dictationClient)
+        await controller.preparation()
+        capture.emit([0.3])
+        await eventually { self.controller.text == "hello noise" }
+        controller.holdCancelled()
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "hello")
+        XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: false))
+        XCTAssertEqual(delivery.events, [])
+    }
+
+    // MARK: - Errors
+
+    func testEmptyFinalWithSendOnReleaseIsNoSpeechError() async {
+        setSendOnRelease(true)
+        await take(.pane(surfaceID: pane, isAgent: false), final: "  ")
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.noSpeech.message))
+        XCTAssertEqual(delivery.events, [])
+        await eventually { self.controller.phase == .idle }
+        XCTAssertEqual(controller.phase, .idle, "errors clear themselves after errorDisplay")
+    }
+
+    func testServiceErrorStopsCaptureAndShowsError() async {
+        transcriber.enqueue(.failure(Whisper.ClientError.deadlineExceeded))
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([0.1])
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(capture.stopCount, 1)
+        XCTAssertEqual(
+            controller.phase,
+            .error(Whisper.DictationController.ErrorReason.client(.deadlineExceeded).message)
+        )
+        XCTAssertEqual(delivery.events, [])
+    }
+
+    func testPrepareFailureStopsCaptureAndShowsError() async {
+        transcriber.prepareError = Whisper.ClientError.service("bad weights")
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        XCTAssertEqual(capture.stopCount, 1)
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.modelLoad("bad weights").message))
+    }
+
+    func testErrorIsRecordedAsLastAttempt() {
+        capture.startError = Boom()
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        let message = Whisper.DictationController.ErrorReason.microphone.message
+        XCTAssertEqual(controller.phase, .error(message))
+        XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), message)
+    }
+}
