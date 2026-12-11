@@ -119,4 +119,32 @@ final class WhisperTargetGateTests: XCTestCase {
         let cache = TerminalSurfaceCache()
         XCTAssertFalse(cache.isAgentSurface(UUID()))
     }
+
+    /// Through `make`, the path `current(for:)` takes: a shell tab in the idle
+    /// main window is a pane, and not an agent one.
+    @MainActor
+    func testFactoryMarksOnlyTheAgentSurfaceAsAgent() {
+        let workstreamID = UUID()
+        let cache = TerminalSurfaceCache()
+        let model = cache.workspaceModel(for: workstreamID, seed: startupWorkspaceTabState(savedTab: nil))
+        let shellID = model.addTerminal()
+
+        func gate(focusing surfaceID: UUID) -> Whisper.TargetGate {
+            .make(
+                enabled: true,
+                eventWindowIsMain: true,
+                eventWindowIsSheet: false,
+                eventWindowHasAttachedSheet: false,
+                appHasModalWindow: false,
+                commandPaletteIsShowing: false,
+                focusedSurfaceID: surfaceID,
+                cache: cache,
+                tryItFieldIsFocused: false,
+                dictationClientIsEditing: false
+            )
+        }
+
+        XCTAssertEqual(gate(focusing: shellID).target, .pane(surfaceID: shellID, isAgent: false))
+        XCTAssertEqual(gate(focusing: workstreamID).target, .pane(surfaceID: workstreamID, isAgent: true))
+    }
 }

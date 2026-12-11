@@ -55,23 +55,56 @@ extension Whisper {
             return .pane(surfaceID: focusedSurfaceID, isAgent: focusedSurfaceIsAgent)
         }
 
+        /// The AppKit adapter: reads the event's window and the globals, then
+        /// hands everything to `make`, where the focused surface is resolved.
         @MainActor
         static func current(for event: NSEvent) -> TargetGate {
             let window = event.window
-            let terminal = window?.firstResponder as? TerminalView
             let cache = WorkspaceActions.shared.surfaceCache
-            let surfaceID = terminal.flatMap { cache?.surfaceID(of: $0) }
-            return TargetGate(
+            let terminal = window?.firstResponder as? TerminalView
+            return make(
                 enabled: UserDefaults.standard.bool(forKey: Settings.enabledKey),
                 eventWindowIsMain: window.map { $0 === NSApp.mainWindow } ?? false,
                 eventWindowIsSheet: window?.sheetParent != nil,
                 eventWindowHasAttachedSheet: window?.attachedSheet != nil,
                 appHasModalWindow: NSApp.modalWindow != nil,
                 commandPaletteIsShowing: CommandPaletteVisibility.isShowing,
-                focusedSurfaceID: surfaceID,
-                focusedSurfaceIsAgent: surfaceID.map { cache?.isAgentSurface($0) == true } ?? false,
+                focusedSurfaceID: terminal.flatMap { cache?.surfaceID(of: $0) },
+                cache: cache,
                 tryItFieldIsFocused: WhisperTryItFocus.isFocused,
                 dictationClientIsEditing: DictationClientVisibility.isEditing
+            )
+        }
+
+        /// Builds the gate from plain facts plus the surface cache, which is
+        /// what decides agent-ness: a surface is the Coding Agent iff it is a
+        /// workstream's own id. `TerminalView.workstreamID` cannot say — it
+        /// holds the view's own surface id for every tab. Split out of
+        /// `current(for:)` so a test with a real cache runs this exact path.
+        @MainActor
+        static func make(
+            enabled: Bool,
+            eventWindowIsMain: Bool,
+            eventWindowIsSheet: Bool,
+            eventWindowHasAttachedSheet: Bool,
+            appHasModalWindow: Bool,
+            commandPaletteIsShowing: Bool,
+            focusedSurfaceID: UUID?,
+            cache: TerminalSurfaceCache?,
+            tryItFieldIsFocused: Bool,
+            dictationClientIsEditing: Bool
+        ) -> TargetGate {
+            TargetGate(
+                enabled: enabled,
+                eventWindowIsMain: eventWindowIsMain,
+                eventWindowIsSheet: eventWindowIsSheet,
+                eventWindowHasAttachedSheet: eventWindowHasAttachedSheet,
+                appHasModalWindow: appHasModalWindow,
+                commandPaletteIsShowing: commandPaletteIsShowing,
+                focusedSurfaceID: focusedSurfaceID,
+                focusedSurfaceIsAgent: focusedSurfaceID.map { cache?.isAgentSurface($0) == true } ?? false,
+                tryItFieldIsFocused: tryItFieldIsFocused,
+                dictationClientIsEditing: dictationClientIsEditing
             )
         }
     }
