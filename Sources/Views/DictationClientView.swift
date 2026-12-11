@@ -48,15 +48,41 @@ struct DictationClientOverlay: View {
         }
     }
 
+    /// An error with no text of the user's behind it — a fresh take's
+    /// self-clearing error — shows only the panel and its warning dot, with
+    /// no dimming and nothing blocking clicks: a mistaken short hold must not
+    /// lock the window for the error's two seconds. Errors holding text keep
+    /// the backdrop, because clicking it is how they are dismissed.
+    static func showsBackdrop(phase: Whisper.Phase, continuesEdit: Bool, holdsTextAfterError: Bool) -> Bool {
+        guard case .error = phase else { return true }
+        return continuesEdit || holdsTextAfterError
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             if Self.isVisible(phase: dictation.phase, target: dictation.target, continuesEdit: continuesEdit) {
-                Color.black.opacity(0.2)
-                    .ignoresSafeArea()
-                    // Click-outside discards; it never sends.
-                    .onTapGesture { dictation.discard() }
-                DictationClientView(dictation: dictation, ownsKeyboard: continuesEdit)
-                    .padding(.top, 120)
+                let interactive = Self.showsBackdrop(
+                    phase: dictation.phase,
+                    continuesEdit: continuesEdit,
+                    holdsTextAfterError: dictation.holdsTextAfterError
+                )
+                if interactive {
+                    Color.black.opacity(0.2)
+                        .ignoresSafeArea()
+                        // Click-outside discards; it never sends.
+                        .onTapGesture { dictation.discard() }
+                }
+                // A gone pane's kept text takes the keyboard too, so Esc
+                // dismisses it even after a send-on-release take, which never
+                // reached `.editing`. Self-clearing errors never do.
+                DictationClientView(
+                    dictation: dictation,
+                    ownsKeyboard: continuesEdit || dictation.holdsTextAfterError
+                )
+                // Left hit-testable even without the backdrop: the warning
+                // dot's tooltip needs hover, and the panel has no action to
+                // trigger — clicks outside it reach the window untouched.
+                .padding(.top, 120)
             }
         }
         // Mirrored here, on a view that never unmounts, for the same reason

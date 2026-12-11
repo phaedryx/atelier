@@ -541,4 +541,30 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .error(message))
         XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), message)
     }
+
+    // MARK: - Presentation facts
+
+    func testFailedModelCheckOnAPaneHoldKeepsThePaneTarget() {
+        defaults.removeObject(forKey: Whisper.Settings.modelPathKey)
+        let target = Whisper.Target.pane(surfaceID: pane, isAgent: true)
+        controller.holdBegan(target: target)
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.noModel.message))
+        XCTAssertEqual(controller.target, target, "the client needs the pane target to show the warning")
+        XCTAssertFalse(controller.holdsTextAfterError)
+    }
+
+    func testPaneGoneHoldsTextAfterError() async {
+        setSendOnRelease(true)
+        delivery.live = []
+        await take(.pane(surfaceID: pane, isAgent: false), final: "lost?")
+        XCTAssertTrue(controller.holdsTextAfterError)
+        controller.discard()
+        XCTAssertFalse(controller.holdsTextAfterError)
+    }
+
+    func testNoSpeechDoesNotHoldText() async {
+        setSendOnRelease(true)
+        await take(.pane(surfaceID: pane, isAgent: false), final: "  ")
+        XCTAssertFalse(controller.holdsTextAfterError)
+    }
 }

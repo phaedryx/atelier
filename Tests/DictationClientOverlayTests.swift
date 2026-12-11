@@ -32,4 +32,18 @@ final class DictationClientOverlayTests: XCTestCase {
         XCTAssertFalse(DictationClientOverlay.continuesEdit(after: .error("x"), was: false))
         XCTAssertFalse(DictationClientOverlay.continuesEdit(after: .idle, was: true))
     }
+
+    func testTextlessErrorHasNoBackdrop() {
+        XCTAssertFalse(DictationClientOverlay.showsBackdrop(phase: .error("x"), continuesEdit: false, holdsTextAfterError: false))
+    }
+
+    func testErrorsHoldingTextKeepTheBackdrop() {
+        XCTAssertTrue(DictationClientOverlay.showsBackdrop(phase: .error("x"), continuesEdit: true, holdsTextAfterError: false))
+        XCTAssertTrue(DictationClientOverlay.showsBackdrop(phase: .error("x"), continuesEdit: false, holdsTextAfterError: true))
+    }
+
+    func testLivePhasesKeepTheBackdrop() {
+        XCTAssertTrue(DictationClientOverlay.showsBackdrop(phase: .recording, continuesEdit: false, holdsTextAfterError: false))
+        XCTAssertTrue(DictationClientOverlay.showsBackdrop(phase: .editing, continuesEdit: true, holdsTextAfterError: false))
+    }
 }

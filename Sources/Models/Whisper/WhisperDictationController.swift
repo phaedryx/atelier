@@ -90,6 +90,14 @@ extension Whisper {
         /// first take was aimed at.
         @Published private(set) var target: Target?
 
+        /// The error on screen keeps the user's text until they dismiss it
+        /// (a gone pane), so the client takes the keyboard for Esc and keeps
+        /// its backdrop. Not published: `shownError` only ever changes in the
+        /// same pass as `phase`, which is what a view observes.
+        var holdsTextAfterError: Bool {
+            shownError == .paneGone
+        }
+
         private let transcriber: any WhisperTranscribing
         private let capture: any WhisperAudioCapturing
         private let delivery: any WhisperDelivering
@@ -202,6 +210,12 @@ extension Whisper {
             livePrefix = newTarget == .dictationClient ? text : ""
             errorRestoresEditing = newTarget == .dictationClient && phaseBeforeHold == .editing
 
+            // Before the model check, so a check that fails still has the pane
+            // it was aimed at: the client shows its warning only for a pane.
+            if newTarget != .dictationClient {
+                target = newTarget
+            }
+
             // The model check runs before anything touches the mic.
             let path = defaults.string(forKey: Settings.modelPathKey) ?? ""
             guard !path.isEmpty else {
@@ -222,9 +236,6 @@ extension Whisper {
             takeActive = true
             takeTarget = newTarget
             prepared = false
-            if newTarget != .dictationClient {
-                target = newTarget
-            }
             let session = makeSession(transcriber)
             session.onPartial = { [weak self] partial in
                 self?.received(partial: partial, take: id)
