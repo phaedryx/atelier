@@ -212,4 +212,32 @@ final class WhisperWorkQueueTests: XCTestCase {
         let text = try await p.value
         XCTAssertEqual(text, "next take's partial")
     }
+
+    /// A cancel meant for a closed session's partial must never reach the
+    /// final the user is waiting on, or a load.
+    func testCancelPartialsNeverCancelsARunningFinal() async throws {
+        let queue = WhisperWorkQueue()
+        let final = Gate()
+        let f = Task { try await queue.run(.final) { try await final.work() } }
+        try await until { final.started }
+        await queue.cancelPartials()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(final.cancelled)
+        final.open("final")
+        let text = try await f.value
+        XCTAssertEqual(text, "final")
+    }
+
+    func testCancelPartialsNeverCancelsARunningLoad() async throws {
+        let queue = WhisperWorkQueue()
+        let load = Gate()
+        let l = Task { try await queue.run(.load) { try await load.work() } }
+        try await until { load.started }
+        await queue.cancelPartials()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(load.cancelled)
+        load.open("loaded")
+        let loaded = try await l.value
+        XCTAssertEqual(loaded, "loaded")
+    }
 }
