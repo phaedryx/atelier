@@ -68,7 +68,37 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
         }
     }
 
-    func cancelPartials() {}
+    private var _cancelPartialsCalls = 0
+    private var _holdPartials = false
+    private var heldPartials: [CheckedContinuation<Void, Never>] = []
+
+    var cancelPartialsCalls: Int {
+        lock.withLock { _cancelPartialsCalls }
+    }
+
+    /// Partials wait until `releasePartials`, so one is still in flight when
+    /// the final returns — the timing the real queue produces when a
+    /// preempted partial's error reaches the session after the final does.
+    var holdPartials: Bool {
+        get { lock.withLock { _holdPartials } }
+        set { lock.withLock { _holdPartials = newValue } }
+    }
+
+    var heldPartialCount: Int {
+        lock.withLock { heldPartials.count }
+    }
+
+    func releasePartials() {
+        let held = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { heldPartials = [] }
+            return heldPartials
+        }
+        held.forEach { $0.resume() }
+    }
+
+    func cancelPartials() {
+        lock.withLock { _cancelPartialsCalls += 1 }
+    }
 
     func releasePrepare() {
         let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
@@ -79,6 +109,11 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
     }
 
     func transcribe(_ samples: [Float], partial: Bool) async throws -> String {
+        if partial, holdPartials {
+            await withCheckedContinuation { continuation in
+                lock.withLock { heldPartials.append(continuation) }
+            }
+        }
         let result = lock.withLock { () -> Result<String, any Error> in
             _transcribed.append(samples)
             _log.append(partial ? "partial" : "final")
@@ -695,6 +730,39 @@ final class WhisperDictationControllerTests: XCTestCase {
         await eventually { self.controller.text.hasSuffix(partial) }
         controller.holdEnded()
         await controller.settle()
+    }
+
+    /// The final ends the take, and `endTake` cancels the session. A partial
+    /// can still be in flight then; a cancel sent now would reach the service
+    /// late and could drop the next take's first partial. A session closed by
+    /// its final sends none.
+    func testEndTakeAfterAFinalSendsNoPartialCancel() async {
+        partialInterval = .milliseconds(5)
+        setSendOnRelease(true)
+        transcriber.holdPartials = true
+        transcriber.enqueue(.success("final words"))
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([0.1])
+        await eventually { self.transcriber.heldPartialCount == 1 }
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(delivery.events, [.text("final words", pane), .returnKey(pane)])
+        XCTAssertEqual(transcriber.cancelPartialsCalls, 0)
+        transcriber.releasePartials()
+    }
+
+    /// Cancelling a take with a partial in flight is what the cancel is for.
+    func testCancelledTakeWithAPartialInFlightSendsTheCancel() async {
+        partialInterval = .milliseconds(5)
+        transcriber.holdPartials = true
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([0.1])
+        await eventually { self.transcriber.heldPartialCount == 1 }
+        controller.holdCancelled()
+        XCTAssertEqual(transcriber.cancelPartialsCalls, 1)
+        transcriber.releasePartials()
     }
 
     func testFailedFinalKeepsThePartialInTheClient() async {

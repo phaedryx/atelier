@@ -28,6 +28,8 @@ extension Whisper {
         private var loop: Task<Void, Never>?
         private var partialInFlight = false
         private var closed = false
+        /// Closed by `finish`, whose final already preempts partials.
+        private var finished = false
 
         /// Thirty seconds of 16 kHz audio (`AudioCapture.sampleRate`). Every
         /// partial transcribes the whole buffer so far, so on a long hold they
@@ -71,6 +73,7 @@ extension Whisper {
         }
 
         func finish() async throws -> String {
+            finished = true
             close()
             guard !buffer.isEmpty else { return "" }
             return try await transcriber.transcribe(buffer, partial: false)
@@ -78,11 +81,15 @@ extension Whisper {
 
         /// Also drops a partial still running in the service: left alone it
         /// runs to the end of the buffer, and the next hold's load queues
-        /// behind it. `finish` needs no such thing, because the final it sends
-        /// preempts partials itself.
+        /// behind it. Not after `finish`: its final already preempted the
+        /// partial, and `partialInFlight` can still read true only because the
+        /// partial's error has not reached this actor yet. The controller's
+        /// `endTake` cancels every session, including finished ones, and a
+        /// cancel sent then lands late and can drop the next take's first
+        /// partial.
         func cancel() {
             close()
-            if partialInFlight {
+            if partialInFlight, !finished {
                 transcriber.cancelPartials()
             }
         }
