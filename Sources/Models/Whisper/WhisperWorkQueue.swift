@@ -31,7 +31,10 @@ actor WhisperWorkQueue {
     private var tail: Task<Void, Never> = Task {}
     /// Advanced by each final; a partial queued under an older value is stale.
     private var generation = 0
+    /// Every partial not yet finished, queued or running, by id.
     private var runningPartials: [Int: @Sendable () -> Void] = [:]
+    /// The one partial whose work is executing now, if any.
+    private var executingPartial: Int?
     private var nextPartialID = 0
 
     func run<T: Sendable>(_ kind: Kind, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
@@ -40,11 +43,18 @@ actor WhisperWorkQueue {
         }
         let ticket = generation
         let previous = tail
+        let id = nextPartialID
+        if kind == .partial {
+            nextPartialID += 1
+        }
         let task = Task {
             await previous.value
-            if kind == .partial, isStale(ticket) || Task.isCancelled {
+            guard kind == .partial else { return try await work() }
+            if isStale(ticket) || Task.isCancelled {
                 throw CancellationError()
             }
+            executingPartial = id
+            defer { executingPartial = nil }
             return try await work()
         }
         tail = Task { _ = try? await task.value }
@@ -52,18 +62,20 @@ actor WhisperWorkQueue {
         guard kind == .partial else {
             return try await task.value
         }
-        let id = nextPartialID
-        nextPartialID += 1
         runningPartials[id] = { task.cancel() }
         defer { runningPartials[id] = nil }
         return try await task.value
     }
 
-    /// What a final does to partials, without a final: cancels the one
-    /// running and marks those queued stale. A closed session sends it, so the
-    /// next hold's load does not queue behind a partial nobody will read.
+    /// Cancels the partial executing now, and nothing else. A closed session
+    /// sends it, so the next hold's load does not queue behind a partial
+    /// nobody will read. Unlike a final it neither advances the generation
+    /// nor touches queued partials: the service runs each XPC call in its own
+    /// Task, so this can land after the next take's partials were queued, and
+    /// staling those would silence that take's live text.
     func cancelPartials() {
-        supersedePartials()
+        guard let executingPartial else { return }
+        runningPartials[executingPartial]?()
     }
 
     private func isStale(_ ticket: Int) -> Bool {

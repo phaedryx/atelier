@@ -193,4 +193,23 @@ final class WhisperWorkQueueTests: XCTestCase {
         let loaded = try await l.value
         XCTAssertEqual(loaded, "loaded")
     }
+
+    /// The service runs each XPC call in its own Task, so a cancel sent as a
+    /// session closed can land after the next take's partial was queued. It
+    /// must drop only what is running, never stale what comes after it.
+    func testALateCancelDoesNotStaleAQueuedPartial() async throws {
+        let queue = WhisperWorkQueue()
+        let load = Gate(), partial = Gate()
+        let l = Task { try await queue.run(.load) { try await load.work() } }
+        try await until { load.started }
+        let p = Task { try await queue.run(.partial) { try await partial.work() } }
+        try await Task.sleep(for: .milliseconds(20))
+        await queue.cancelPartials()
+        load.open("loaded")
+        _ = try await l.value
+        try await until { partial.started }
+        partial.open("next take's partial")
+        let text = try await p.value
+        XCTAssertEqual(text, "next take's partial")
+    }
 }
