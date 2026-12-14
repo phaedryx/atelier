@@ -911,6 +911,13 @@ private struct AdvancedSettingsPane: View {
 
 // MARK: - Whisper
 
+extension EnvironmentValues {
+    /// Readies dictation's audio engine without starting the microphone. A
+    /// closure rather than the controller itself, so a view that only needs
+    /// this does not redraw on every audio buffer the controller publishes.
+    @Entry var whisperPrepareCapture: @MainActor () -> Void = {}
+}
+
 /// Hold-to-speak dictation. Enable stays off and disabled until the chosen
 /// model directory passes `Whisper.ModelCheck`, which is re-run on every
 /// appearance because a stored path can go stale between visits.
@@ -920,7 +927,7 @@ private struct WhisperSettingsSection: View {
     @AppStorage(Whisper.Settings.holdKeyKey) private var holdKeyRaw = Whisper.HoldKey.rightOption.rawValue
     @AppStorage(Whisper.Settings.sendOnReleaseKey) private var sendOnRelease = false
     @AppStorage(Whisper.Settings.lastAttemptKey) private var lastAttempt = ""
-    @EnvironmentObject private var dictation: Whisper.DictationController
+    @Environment(\.whisperPrepareCapture) private var prepareCapture
 
     @State private var modelStatus: Whisper.ModelCheck.Status = .unset
 
@@ -982,7 +989,7 @@ private struct WhisperSettingsSection: View {
         // dictation is turned on, so the first hold starts faster.
         .onChange(of: enabled) { _, on in
             if on {
-                dictation.prepareCaptureIfNeeded()
+                prepareCapture()
             }
         }
     }

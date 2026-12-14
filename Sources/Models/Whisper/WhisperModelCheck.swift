@@ -47,25 +47,29 @@ extension Whisper {
             // layout under the tokenizer folder, that folder itself, then the model
             // directory and the Hub layout under it. It takes the first that has a
             // tokenizer.json and does not look further if that one fails to load.
-            let candidates: [(directory: URL, folder: URL)] = [
-                (base.appendingPathComponent("models/\(repo)"), base),
-                (base, base),
-                (modelDirectory, modelDirectory),
-                (modelDirectory.appendingPathComponent("models/\(repo)"), modelDirectory),
+            // The base is always what gets handed to WhisperKit as its tokenizer
+            // folder, because only then is its search order exactly this list:
+            // handing it the model directory instead would make it look under
+            // `<model>/models/<repo>` before `<model>`, the reverse of here.
+            let candidates: [URL] = [
+                base.appendingPathComponent("models/\(repo)"),
+                base,
+                modelDirectory,
+                modelDirectory.appendingPathComponent("models/\(repo)"),
             ]
             guard let hit = candidates.first(where: {
-                fileManager.fileExists(atPath: $0.directory.appendingPathComponent("tokenizer.json").path)
+                fileManager.fileExists(atPath: $0.appendingPathComponent("tokenizer.json").path)
             }) else {
                 return .failure(.tokenizerNotFound)
             }
             // A tokenizer that fails to load sends WhisperKit to the Hub, so it
             // must parse here. tokenizer_config.json is required by the same load.
             guard ["tokenizer.json", "tokenizer_config.json"].allSatisfy({
-                isJSONObject(at: hit.directory.appendingPathComponent($0), fileManager: fileManager)
+                isJSONObject(at: hit.appendingPathComponent($0), fileManager: fileManager)
             }) else {
                 return .failure(.tokenizerUnreadable)
             }
-            return .success(Resolved(modelPath: modelDirectory.path, tokenizerFolder: hit.folder.path))
+            return .success(Resolved(modelPath: modelDirectory.path, tokenizerFolder: base.path))
         }
 
         private static func isJSONObject(at url: URL, fileManager: FileManager) -> Bool {

@@ -385,6 +385,9 @@ struct AtelierApp: App {
             } else {
                 ContentView()
                     .environmentObject(appDelegate.dictationController)
+                    .environment(\.whisperPrepareCapture) { [controller = appDelegate.dictationController] in
+                        controller.prepareCaptureIfNeeded()
+                    }
                     .onAppear {
                         if let dir = Self.launchDirectory {
                             DispatchQueue.main.async {

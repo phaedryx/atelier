@@ -107,7 +107,7 @@ final class WhisperModelCheckTests: XCTestCase {
         try addTokenizer(in: l.model)
         XCTAssertEqual(
             Whisper.ModelCheck.evaluate(modelDirectory: l.model),
-            .success(.init(modelPath: l.model.path, tokenizerFolder: l.model.path))
+            .success(.init(modelPath: l.model.path, tokenizerFolder: l.hfBase.path))
         )
     }
 
@@ -116,7 +116,23 @@ final class WhisperModelCheckTests: XCTestCase {
         try addTokenizer(in: l.model.appendingPathComponent("models/openai/whisper-tiny"))
         XCTAssertEqual(
             Whisper.ModelCheck.evaluate(modelDirectory: l.model),
-            .success(.init(modelPath: l.model.path, tokenizerFolder: l.model.path))
+            .success(.init(modelPath: l.model.path, tokenizerFolder: l.hfBase.path))
+        )
+    }
+
+    /// With tokenizers both in the model directory and under its Hub layout,
+    /// the check picks the model directory's. WhisperKit must search in the
+    /// same order, which it does only when handed the huggingface base: handed
+    /// the model directory, it would load the broken one first.
+    func testTokenizerFolderKeepsWhisperKitSearchOrderWhenModelDirectoryHasTwo() throws {
+        let l = try defaultLayout(tokenizerRepo: nil)
+        try addTokenizer(in: l.model)
+        let nested = l.model.appendingPathComponent("models/openai/whisper-tiny")
+        try addTokenizer(in: nested)
+        try Data("not json".utf8).write(to: nested.appendingPathComponent("tokenizer.json"))
+        XCTAssertEqual(
+            Whisper.ModelCheck.evaluate(modelDirectory: l.model),
+            .success(.init(modelPath: l.model.path, tokenizerFolder: l.hfBase.path))
         )
     }
 

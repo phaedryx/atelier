@@ -626,7 +626,7 @@ final class WhisperDictationControllerTests: XCTestCase {
 
     // MARK: - Microphone permission
 
-    func testDeniedMicrophoneFailsBeforeTheMicOrTheModel() {
+    func testDeniedMicrophoneFailsWithoutStartingCaptureOrPreparing() {
         for status in [AVAuthorizationStatus.denied, .restricted] {
             micStatus = status
             makeController()

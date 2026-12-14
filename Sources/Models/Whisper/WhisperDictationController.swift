@@ -483,9 +483,9 @@ extension Whisper {
                 }
                 if isAgent {
                     // A permission prompt takes typed input as its answer, so
-                    // nothing is sent. Mid-turn still types: typeAndSubmit's
-                    // guard withholds the Returns until the agent is ready,
-                    // which is how a stored prompt is delivered too.
+                    // nothing is sent. Mid-turn still types, but typeAndSubmit
+                    // drops the Returns when its guard fails rather than
+                    // waiting: the text sits in the agent's input unsubmitted.
                     if delivery.agentDeliverability(surfaceID) == .awaitingPermission {
                         text = final
                         fail(.agentAwaitingPermission)
