@@ -388,15 +388,41 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), "No speech detected.")
     }
 
+    /// With Send on release off, an empty take used to open an empty editor
+    /// that took the keyboard and dimmed the window. It says no speech instead,
+    /// as Send on release does.
     func testReleaseWhileArmingIsAnEmptyFinal() async {
         controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
         await controller.preparation()
         controller.holdEnded()
         await controller.settle()
-        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.noSpeech.message))
         XCTAssertEqual(controller.text, "")
+        XCTAssertFalse(controller.holdsTextAfterError)
         XCTAssertEqual(transcriber.transcribed, [], "nothing was captured, so nothing is transcribed")
         XCTAssertEqual(capture.stopCount, 1)
+    }
+
+    func testEmptyFinalWithoutSendOnReleaseIsNoSpeechError() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "  ")
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.noSpeech.message))
+        XCTAssertEqual(controller.text, "")
+        await eventually { self.controller.phase == .idle }
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    /// Continuing an edit, an empty take returns to the text being edited.
+    func testEmptySecondTakeReturnsToTheEdit() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        await take(.dictationClient, final: "  ")
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "hello")
+        controller.holdBegan(target: .dictationClient)
+        await controller.preparation()
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(controller.phase, .editing, "released while arming, too")
+        XCTAssertEqual(controller.text, "hello")
     }
 
     // MARK: - Tail audio

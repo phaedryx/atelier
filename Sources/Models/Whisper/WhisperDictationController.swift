@@ -472,14 +472,18 @@ extension Whisper {
 
             switch kind {
             case let .pane(surfaceID, isAgent):
-                guard defaults.bool(forKey: Settings.sendOnReleaseKey) else {
-                    text = final
-                    phase = .editing
-                    return
-                }
+                // Before the Send on release branch: with it off, an empty take
+                // used to open an empty editor that took the keyboard and
+                // dimmed the window for nothing. A pane take is never
+                // continuing an edit — that is a `.dictationClient` take.
                 guard !final.isEmpty else {
                     text = ""
                     fail(.noSpeech)
+                    return
+                }
+                guard defaults.bool(forKey: Settings.sendOnReleaseKey) else {
+                    text = final
+                    phase = .editing
                     return
                 }
                 guard delivery.hasLiveSurface(surfaceID) else {
