@@ -460,6 +460,41 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(controller.phase, .idle)
     }
 
+    // MARK: - Esc
+
+    /// Esc during a first take's transcribing reached the pane — interrupting
+    /// the agent — and the transcript arrived anyway. It cancels the take.
+    func testEscapeWhileTranscribingCancelsTheTake() async {
+        makeController(tailGrace: .milliseconds(20))
+        setSendOnRelease(true)
+        transcriber.enqueue(.success("late words"))
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([1])
+        controller.holdEnded()
+        XCTAssertEqual(controller.phase, .transcribing)
+        XCTAssertTrue(controller.cancelOnEscape(), "the Esc is used, so the monitor consumes it")
+        await controller.settle()
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(controller.text, "")
+        XCTAssertEqual(delivery.events, [])
+    }
+
+    func testEscapeOutsideTranscribingIsNotUsed() async {
+        XCTAssertFalse(controller.cancelOnEscape(), "idle")
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        XCTAssertFalse(controller.cancelOnEscape(), "arming")
+        capture.emit([1])
+        XCTAssertFalse(controller.cancelOnEscape(), "recording")
+        XCTAssertEqual(controller.phase, .recording)
+        controller.holdCancelled()
+        await take(.pane(surfaceID: pane, isAgent: false), final: "words")
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertFalse(controller.cancelOnEscape(), "editing: the client's own Esc discards")
+        XCTAssertEqual(controller.phase, .editing)
+    }
+
     // MARK: - Editing
 
     func testCommitSendsTextWithoutReturn() async {

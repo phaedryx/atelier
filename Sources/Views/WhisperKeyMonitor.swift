@@ -1,5 +1,5 @@
 // ABOUTME: App-level monitor turning the hold key into hold-to-speak begin/end/cancel calls.
-// ABOUTME: Never consumes an event; the target is captured at key-down from Whisper.TargetGate.
+// ABOUTME: Consumes only an Esc that cancels a transcribing take; the target is captured at key-down.
 
 import AppKit
 
@@ -9,13 +9,21 @@ protocol WhisperHoldHandling: AnyObject {
     func holdBegan(target: Whisper.Target)
     func holdEnded()
     func holdCancelled()
+    /// Esc, seen by the monitor before anything else has it. Returns whether
+    /// it was used — to cancel a take that is transcribing — in which case
+    /// the monitor consumes it.
+    func cancelOnEscape() -> Bool
 }
 
 /// A local `NSEvent` monitor feeding `Whisper.HoldMachine`.
 ///
-/// **It returns every event unchanged.** The hold key is a modifier the user
-/// also types with, and a chord the machine rejects has to reach the surface
-/// exactly as if the monitor were not there, so nothing is ever swallowed.
+/// **It returns every event unchanged, with one exception.** The hold key is
+/// a modifier the user also types with, and a chord the machine rejects has
+/// to reach the surface exactly as if the monitor were not there. The
+/// exception is an Esc the controller uses to cancel a take that is
+/// transcribing: a first take's client never has the keyboard, so that Esc
+/// would otherwise reach the pane and interrupt the agent while the
+/// transcript it was meant to stop arrived anyway. Every other Esc passes.
 ///
 /// **The target is captured when the hold key goes down**, not when the hold
 /// begins 0.2 s later: whatever had the keyboard when the user pressed is what
@@ -83,7 +91,10 @@ final class WhisperKeyMonitor: NSObject {
         }
     }
 
-    /// The monitor closure's body. Returns `event` itself on every path.
+    private static let escapeKeyCode: UInt16 = 53
+
+    /// The monitor closure's body. Returns `event` itself on every path but
+    /// a used Esc.
     func handle(_ event: NSEvent) -> NSEvent? {
         syncHoldKey()
         switch event.type {
@@ -106,6 +117,9 @@ final class WhisperKeyMonitor: NSObject {
             // Option-click and its kin are modifier gestures too: a click
             // makes the press a chord exactly as a key does.
             dispatch(machine.handle(.otherKeyDown(at: now())))
+            if event.type == .keyDown, event.keyCode == Self.escapeKeyCode, handler.cancelOnEscape() {
+                return nil
+            }
         default:
             break
         }

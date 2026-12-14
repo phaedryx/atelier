@@ -479,9 +479,12 @@ needs a valid local WhisperKit model directory. Release with Send on release on
 sends text plus Return to the pane; off, the Dictation Client stays editable
 (Enter inserts without Return, Esc discards).
 
-- **`WhisperKeyMonitor` never swallows events.** A tap or chord must reach the
-  terminal untouched, so it only observes the modifier and starts or cancels
-  dictation. Do not make it return nil.
+- **`WhisperKeyMonitor` swallows one event: an Esc that cancels a
+  transcribing take.** Otherwise a tap or chord must reach the terminal
+  untouched, so it only observes the modifier and starts or cancels dictation.
+  A first take's client never has the keyboard, so without that one exception
+  Esc during transcribing reached the pane, interrupted the agent, and the
+  transcript arrived anyway. Do not widen it.
 - **Its targeting gate is `Whisper.TargetGate`, not `KeyMonitorGate`.**
   `KeyMonitorGate` refuses a text field holding the keyboard, and the Settings
   Try-it field is one, in the same main window. Reusing it would make Try it

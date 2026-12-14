@@ -347,6 +347,16 @@ extension Whisper {
             target = targetBeforeHold
         }
 
+        /// Esc while a take transcribes cancels it: nothing is delivered and
+        /// the client closes. Only then — in every other phase Esc goes where
+        /// it always did, and the client's own `onExitCommand` handles it
+        /// while the client holds an edit.
+        func cancelOnEscape() -> Bool {
+            guard phase == .transcribing, takeActive else { return false }
+            discard()
+            return true
+        }
+
         // MARK: - Dictation Client
 
         /// Enter: the text goes into the key-down pane with no Return.

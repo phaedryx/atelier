@@ -15,6 +15,8 @@ final class WhisperKeyMonitorTests: XCTestCase {
         }
 
         var calls: [Call] = []
+        var consumesEscape = false
+        var escapes = 0
 
         func holdBegan(target: Whisper.Target) {
             calls.append(.began(target))
@@ -26,6 +28,11 @@ final class WhisperKeyMonitorTests: XCTestCase {
 
         func holdCancelled() {
             calls.append(.cancelled)
+        }
+
+        func cancelOnEscape() -> Bool {
+            escapes += 1
+            return consumesEscape
         }
     }
 
@@ -102,6 +109,15 @@ final class WhisperKeyMonitorTests: XCTestCase {
             timestamp: 0, windowNumber: 0, context: nil,
             characters: "a", charactersIgnoringModifiers: "a",
             isARepeat: false, keyCode: 0
+        )!
+    }
+
+    private func escapeKeyDown() -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false, keyCode: 53
         )!
     }
 
@@ -298,5 +314,35 @@ final class WhisperKeyMonitorTests: XCTestCase {
         XCTAssertTrue(mask.contains(.otherMouseDown))
         XCTAssertTrue(mask.contains(.flagsChanged))
         XCTAssertTrue(mask.contains(.keyDown))
+    }
+
+    // MARK: - Esc while transcribing
+
+    /// The one event the monitor consumes: an Esc the controller used to
+    /// cancel a take that is transcribing, so it does not also reach the pane
+    /// and interrupt the agent.
+    func testEscapeTheControllerUsesIsConsumed() {
+        let handler = RecordingHandler()
+        handler.consumesEscape = true
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: nil) }
+        XCTAssertNil(monitor.handle(escapeKeyDown()))
+        XCTAssertEqual(handler.escapes, 1)
+    }
+
+    func testEscapeTheControllerDoesNotUsePassesThrough() {
+        let handler = RecordingHandler()
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: nil) }
+        let esc = escapeKeyDown()
+        XCTAssertTrue(monitor.handle(esc) === esc)
+        XCTAssertEqual(handler.escapes, 1)
+    }
+
+    func testOtherKeysNeverAskAboutEscape() {
+        let handler = RecordingHandler()
+        handler.consumesEscape = true
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: nil) }
+        let key = keyDown()
+        XCTAssertTrue(monitor.handle(key) === key)
+        XCTAssertEqual(handler.escapes, 0)
     }
 }
