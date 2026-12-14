@@ -428,6 +428,7 @@ struct EditorView: View {
         if let monitor = finderKeyMonitor {
             NSEvent.removeMonitor(monitor)
             finderKeyMonitor = nil
+            EditorFinderVisibility.openCount -= 1
         }
     }
 
@@ -444,6 +445,7 @@ struct EditorView: View {
         finderKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             WhisperKeyMonitor.reportingSwallowed(event, finderKeyDown)
         }
+        EditorFinderVisibility.openCount += 1
     }
 
     private func finderKeyDown(_ event: NSEvent) -> NSEvent? {
@@ -706,5 +708,19 @@ struct EditorView: View {
         guard saved.hasPrefix(boundary) else { return nil }
         let relative = String(saved.dropFirst(boundary.count))
         return relative.isEmpty ? nil : relative
+    }
+}
+
+/// Whether an editor's ⌘P finder is open, for the hold-to-speak monitor's Esc
+/// (`Whisper.EscapeGate`). A count of installed finder key monitors rather
+/// than a flag, so one editor closing its finder cannot clear another's; the
+/// monitor exists exactly while its finder is open. A static for the reason
+/// `CommandPaletteVisibility` is: its reader is an `NSEvent` monitor closure.
+@MainActor
+enum EditorFinderVisibility {
+    static var openCount = 0
+
+    static var isShowing: Bool {
+        openCount > 0
     }
 }

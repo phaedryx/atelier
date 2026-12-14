@@ -78,14 +78,29 @@ final class WhisperKeyMonitorTests: XCTestCase {
         return gate
     }
 
+    /// Nothing over the main window: the Esc is Whisper's to use.
+    private static let clearEscapeGate = Whisper.EscapeGate(
+        keyMonitorGate: KeyMonitorGate(
+            eventWindowIsSheet: false,
+            eventWindowHasAttachedSheet: false,
+            appHasModalWindow: false,
+            eventWindowIsMain: true,
+            commandPaletteIsShowing: false,
+            responderIsFieldEditor: false
+        ),
+        editorFinderIsShowing: false
+    )
+
     private func makeMonitor(
         handler: RecordingHandler,
+        escapeGate: Whisper.EscapeGate = clearEscapeGate,
         gate: @escaping @MainActor (NSEvent) -> Whisper.TargetGate
     ) -> WhisperKeyMonitor {
         WhisperKeyMonitor(
             handler: handler,
             defaults: defaults,
             gate: gate,
+            escapeGate: { _ in escapeGate },
             now: { [unowned self] in clock },
             notificationCenter: center
         )
@@ -335,6 +350,25 @@ final class WhisperKeyMonitorTests: XCTestCase {
         let esc = escapeKeyDown()
         XCTAssertTrue(monitor.handle(esc) === esc)
         XCTAssertEqual(handler.escapes, 1)
+    }
+
+    /// A palette, a sheet or the editor's finder up means the Esc is theirs:
+    /// it passes through, and the take is never asked about it, so it goes on.
+    func testEscapeWithAnotherUIUpPassesAndLeavesTheTake() {
+        var finder = Self.clearEscapeGate
+        finder.editorFinderIsShowing = true
+        var palette = Self.clearEscapeGate
+        palette.keyMonitorGate.commandPaletteIsShowing = true
+        var sheet = Self.clearEscapeGate
+        sheet.keyMonitorGate.eventWindowHasAttachedSheet = true
+        for refusing in [finder, palette, sheet] {
+            let handler = RecordingHandler()
+            handler.consumesEscape = true
+            let monitor = makeMonitor(handler: handler, escapeGate: refusing) { [unowned self] _ in gate(target: nil) }
+            let esc = escapeKeyDown()
+            XCTAssertTrue(monitor.handle(esc) === esc)
+            XCTAssertEqual(handler.escapes, 0, "the controller is not asked, so the take continues")
+        }
     }
 
     func testOtherKeysNeverAskAboutEscape() {

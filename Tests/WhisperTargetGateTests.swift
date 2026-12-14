@@ -254,4 +254,57 @@ final class WhisperTargetGateTests: XCTestCase {
         mirror.observe(target: nil, text: "")
         XCTAssertEqual(mirror.text, "mine")
     }
+
+    // MARK: - Escape gate
+
+    private var clearEscape: Whisper.EscapeGate {
+        Whisper.EscapeGate(
+            keyMonitorGate: KeyMonitorGate(
+                eventWindowIsSheet: false,
+                eventWindowHasAttachedSheet: false,
+                appHasModalWindow: false,
+                eventWindowIsMain: true,
+                commandPaletteIsShowing: false,
+                responderIsFieldEditor: false
+            ),
+            editorFinderIsShowing: false
+        )
+    }
+
+    func testEscapeIsWhispersWithNothingElseUp() {
+        XCTAssertTrue(clearEscape.mayConsume)
+    }
+
+    /// The Try-it field and the client's own field are text fields;
+    /// `KeyMonitorGate` refuses those, but an Esc there is still Whisper's.
+    func testEscapeIsWhispersWithAFieldEditorResponder() {
+        var gate = clearEscape
+        gate.keyMonitorGate.responderIsFieldEditor = true
+        XCTAssertTrue(gate.mayConsume)
+    }
+
+    func testEscapeBelongsToAnyOtherUIThatIsUp() {
+        var cases: [(String, Whisper.EscapeGate)] = []
+        var g = clearEscape
+        g.editorFinderIsShowing = true
+        cases.append(("finder", g))
+        g = clearEscape
+        g.keyMonitorGate.commandPaletteIsShowing = true
+        cases.append(("palette", g))
+        g = clearEscape
+        g.keyMonitorGate.eventWindowIsSheet = true
+        cases.append(("sheet window", g))
+        g = clearEscape
+        g.keyMonitorGate.eventWindowHasAttachedSheet = true
+        cases.append(("attached sheet", g))
+        g = clearEscape
+        g.keyMonitorGate.appHasModalWindow = true
+        cases.append(("modal", g))
+        g = clearEscape
+        g.keyMonitorGate.eventWindowIsMain = false
+        cases.append(("another window", g))
+        for (name, gate) in cases {
+            XCTAssertFalse(gate.mayConsume, name)
+        }
+    }
 }

@@ -490,7 +490,10 @@ sends text plus Return to the pane; off, the Dictation Client stays editable
   untouched, so it only observes the modifier and starts or cancels dictation.
   A first take's client never has the keyboard, so without that one exception
   Esc during transcribing reached the pane, interrupted the agent, and the
-  transcript arrived anyway. Do not widen it.
+  transcript arrived anyway. It is consumed only when `Whisper.EscapeGate`
+  finds no palette, sheet, modal or editor finder up (`KeyMonitorGate`'s
+  values plus `EditorFinderVisibility`); with one up, the Esc is that UI's and
+  the take continues. Do not widen it.
 - **Its targeting gate is `Whisper.TargetGate`, not `KeyMonitorGate`.**
   `KeyMonitorGate` refuses a text field holding the keyboard, and the Settings
   Try-it field is one, in the same main window. Reusing it would make Try it

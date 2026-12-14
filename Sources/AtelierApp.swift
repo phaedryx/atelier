@@ -80,8 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // a monitor that runs first and swallows a key-down hides it from the
         // others, so every Atelier monitor that swallows one reports it
         // through `WhisperKeyMonitor.reportingSwallowed`. The one event this
-        // monitor consumes, an Esc cancelling a transcribing take, is not a
-        // chord any other monitor acts on.
+        // monitor consumes is an Esc cancelling a transcribing take, and other
+        // UI does act on Esc — the editor's finder monitor closes on it, the
+        // palette and sheets dismiss on it. So it consumes that Esc only when
+        // `Whisper.EscapeGate` finds none of them up, which is decided from
+        // window and visibility state, not from which monitor saw it first.
         let whisperKeyMonitor = WhisperKeyMonitor(handler: dictationController)
         whisperKeyMonitor.install()
         self.whisperKeyMonitor = whisperKeyMonitor

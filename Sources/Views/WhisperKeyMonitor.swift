@@ -23,7 +23,9 @@ protocol WhisperHoldHandling: AnyObject {
 /// exception is an Esc the controller uses to cancel a take that is
 /// transcribing: a first take's client never has the keyboard, so that Esc
 /// would otherwise reach the pane and interrupt the agent while the
-/// transcript it was meant to stop arrived anyway. Every other Esc passes.
+/// transcript it was meant to stop arrived anyway. Only when no palette,
+/// sheet, modal or editor finder is up (`Whisper.EscapeGate`); with one up,
+/// the Esc is that UI's and the take goes on. Every other Esc passes.
 ///
 /// **The target is captured when the hold key goes down**, not when the hold
 /// begins 0.2 s later: whatever had the keyboard when the user pressed is what
@@ -46,6 +48,7 @@ final class WhisperKeyMonitor: NSObject {
     private let handler: any WhisperHoldHandling
     private let defaults: UserDefaults
     private let gate: @MainActor (NSEvent) -> Whisper.TargetGate
+    private let escapeGate: @MainActor (NSEvent) -> Whisper.EscapeGate
     private let now: () -> TimeInterval
 
     private var holdKey: Whisper.HoldKey
@@ -62,12 +65,14 @@ final class WhisperKeyMonitor: NSObject {
         handler: any WhisperHoldHandling,
         defaults: UserDefaults = .standard,
         gate: @escaping @MainActor (NSEvent) -> Whisper.TargetGate = Whisper.TargetGate.current(for:),
+        escapeGate: @escaping @MainActor (NSEvent) -> Whisper.EscapeGate = Whisper.EscapeGate.current(for:),
         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         notificationCenter: NotificationCenter = .default
     ) {
         self.handler = handler
         self.defaults = defaults
         self.gate = gate
+        self.escapeGate = escapeGate
         self.now = now
         let key = Self.configuredHoldKey(in: defaults)
         holdKey = key
@@ -165,7 +170,11 @@ final class WhisperKeyMonitor: NSObject {
             // Option-click and its kin are modifier gestures too: a click
             // makes the press a chord exactly as a key does.
             observeChord()
-            if event.type == .keyDown, event.keyCode == Self.escapeKeyCode, handler.cancelOnEscape() {
+            // Asked of the gate before the controller, so with a palette, sheet
+            // or finder up the take is not touched and the Esc goes to that UI.
+            if event.type == .keyDown, event.keyCode == Self.escapeKeyCode,
+               escapeGate(event).mayConsume, handler.cancelOnEscape()
+            {
                 return nil
             }
         default:

@@ -172,6 +172,38 @@ extension Whisper {
     }
 }
 
+extension Whisper {
+    /// Whether the key monitor may use an Esc to cancel a transcribing take.
+    ///
+    /// Only when nothing else is up to take it: no palette, no sheet or modal,
+    /// no other window, and no editor finder. Those are decided from the same
+    /// values the other monitors gate on — `KeyMonitorGate` and the finder's
+    /// own open state — so whichever monitor runs first, the answer is the
+    /// same: with another UI up the Esc goes to it and the take goes on.
+    ///
+    /// `KeyMonitorGate`'s field-editor condition is deliberately not used. It
+    /// refuses a text field holding the keyboard, and the Try-it field (and the
+    /// client's own field) is one; an Esc there is still Whisper's.
+    struct EscapeGate: Equatable {
+        var keyMonitorGate: KeyMonitorGate
+        var editorFinderIsShowing: Bool
+
+        var mayConsume: Bool {
+            keyMonitorGate.eventWindowIsMain
+                && !keyMonitorGate.eventWindowIsSheet
+                && !keyMonitorGate.eventWindowHasAttachedSheet
+                && !keyMonitorGate.appHasModalWindow
+                && !keyMonitorGate.commandPaletteIsShowing
+                && !editorFinderIsShowing
+        }
+
+        @MainActor
+        static func current(for event: NSEvent) -> EscapeGate {
+            EscapeGate(keyMonitorGate: .current(for: event), editorFinderIsShowing: EditorFinderVisibility.isShowing)
+        }
+    }
+}
+
 /// Whether the Settings Try-it field has the keyboard, for the key monitor.
 /// A static for the same reason as `CommandPaletteVisibility`: its reader is an
 /// `NSEvent` monitor closure, not a view. The field mirrors its focus here.
