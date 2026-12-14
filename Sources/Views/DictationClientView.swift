@@ -101,6 +101,11 @@ struct DictationClientOverlay: View {
                 .padding(.top, 120)
             }
         }
+        // Fills the overlay so the panel is pinned 120 pt from the top in
+        // every phase. Without it, an error with no backdrop left the ZStack
+        // panel-sized, the overlay centred it, and the warning panel jumped
+        // to the middle of the window.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Mirrored here, on a view that never unmounts, for the same reason
         // `CommandPaletteVisibility` is mirrored at the root: the key monitor
         // reads it at key-down and an overlay's disappear can fire late.
