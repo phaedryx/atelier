@@ -1075,7 +1075,7 @@ private struct WhisperTryItRow: View {
             TextField(
                 "Try it",
                 text: $mirror.text,
-                prompt: Text("Hold \(Text(holdKey.displayName)) and speak…")
+                prompt: Text("Click here, then hold \(Text(holdKey.displayName)) and speak…")
             )
             .labelsHidden()
             .textFieldStyle(.roundedBorder)

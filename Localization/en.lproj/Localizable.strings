@@ -825,7 +825,7 @@
 "Send on release" = "Send on release";
 "Send and submit when you let go. Off: edit, then Enter." = "Send and submit when you let go. Off: edit, then Enter.";
 "Try it" = "Try it";
-"Hold %@ and speak…" = "Hold %@ and speak…";
+"Click here, then hold %@ and speak…" = "Click here, then hold %@ and speak…";
 "Last attempt: %@" = "Last attempt: %@";
 "Dictate into the focused terminal" = "Dictate into the focused terminal";
 "Dictation" = "Dictation";
