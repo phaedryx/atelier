@@ -15,6 +15,10 @@ extension Whisper {
     /// after that is discarded rather than overwriting the final text.
     @MainActor final class Session {
         var onPartial: ((String) -> Void)?
+        /// A partial missed its deadline or lost the connection. The client
+        /// answers a missed deadline by shutting the service down, so the one
+        /// the final reaches may have no model loaded.
+        private(set) var serviceMayHaveRestarted = false
 
         private let transcriber: any WhisperTranscribing
         private let partialInterval: Duration
@@ -87,11 +91,23 @@ extension Whisper {
             let snapshot = buffer
             let transcriber = transcriber
             Task { [weak self] in
-                let text = try? await transcriber.transcribe(snapshot, partial: true)
+                let result: Result<String, any Error>
+                do {
+                    result = try await .success(transcriber.transcribe(snapshot, partial: true))
+                } catch {
+                    result = .failure(error)
+                }
                 guard let self else { return }
                 partialInFlight = false
-                guard !closed, let text else { return }
-                onPartial?(text)
+                switch result {
+                case let .success(text):
+                    guard !closed else { return }
+                    onPartial?(text)
+                case let .failure(error):
+                    if let error = error as? ClientError, error == .deadlineExceeded || error == .interrupted {
+                        serviceMayHaveRestarted = true
+                    }
+                }
             }
         }
     }

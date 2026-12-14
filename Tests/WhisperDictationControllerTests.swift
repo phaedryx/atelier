@@ -12,6 +12,8 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
     private var _transcribed: [[Float]] = []
     private var _prepareCalls = 0
     private var results: [Result<String, any Error>] = []
+    private var partialResults: [Result<String, any Error>] = []
+    private var _log: [String] = []
     private var heldPrepare: CheckedContinuation<Void, any Error>?
     private var _holdPrepare = false
     private var _prepareError: (any Error)?
@@ -36,13 +38,25 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
         set { lock.withLock { _prepareError = newValue } }
     }
 
+    /// The final's result. Partials never take from this queue, so one
+    /// firing on a short interval cannot consume what a test queued here.
     func enqueue(_ result: Result<String, any Error>) {
         lock.withLock { results.append(result) }
+    }
+
+    func enqueuePartial(_ result: Result<String, any Error>) {
+        lock.withLock { partialResults.append(result) }
+    }
+
+    /// "prepare", "partial" and "final", in call order.
+    var log: [String] {
+        lock.withLock { _log }
     }
 
     func prepare(modelPath _: String, tokenizerFolder _: String) async throws {
         let (hold, error) = lock.withLock { () -> (Bool, (any Error)?) in
             _prepareCalls += 1
+            _log.append("prepare")
             return (_holdPrepare, _prepareError)
         }
         if let error {
@@ -62,9 +76,13 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
         continuation?.resume()
     }
 
-    func transcribe(_ samples: [Float], partial _: Bool) async throws -> String {
+    func transcribe(_ samples: [Float], partial: Bool) async throws -> String {
         let result = lock.withLock { () -> Result<String, any Error> in
             _transcribed.append(samples)
+            _log.append(partial ? "partial" : "final")
+            if partial {
+                return partialResults.isEmpty ? .success(fallback) : partialResults.removeFirst()
+            }
             return results.isEmpty ? .success(fallback) : results.removeFirst()
         }
         return try result.get()
@@ -627,6 +645,96 @@ final class WhisperDictationControllerTests: XCTestCase {
             .error(Whisper.DictationController.ErrorReason.client(.deadlineExceeded).message)
         )
         XCTAssertEqual(delivery.events, [])
+    }
+
+    // MARK: - A failed final after partials
+
+    /// A partial that misses its deadline makes the client shut the service
+    /// down, and the restarted service has no model. The final must load it
+    /// again rather than fail with nothing loaded.
+    func testFinalAfterAPartialLostTheServiceReprepares() async {
+        partialInterval = .milliseconds(5)
+        setSendOnRelease(true)
+        transcriber.enqueuePartial(.failure(Whisper.ClientError.deadlineExceeded))
+        transcriber.enqueue(.success("final words"))
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([0.1])
+        await eventually { self.transcriber.log.filter { $0 == "partial" }.count >= 2 }
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(transcriber.log.first, "prepare")
+        XCTAssertEqual(Array(transcriber.log.suffix(2)), ["prepare", "final"], "the model is loaded again before the final")
+        XCTAssertEqual(delivery.events, [.text("final words", pane), .returnKey(pane)])
+    }
+
+    func testFinalWithoutALostServiceDoesNotReprepare() async {
+        partialInterval = .milliseconds(5)
+        setSendOnRelease(true)
+        transcriber.enqueue(.success("final words"))
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        await controller.preparation()
+        capture.emit([0.1])
+        await eventually { self.transcriber.log.contains("partial") }
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(transcriber.prepareCalls, 1)
+    }
+
+    /// Run until a partial is on screen, then fail the final.
+    private func takeWithPartialThenFailedFinal(_ target: Whisper.Target, partial: String) async {
+        partialInterval = .milliseconds(5)
+        makeController()
+        transcriber.fallback = partial
+        transcriber.enqueue(.failure(Whisper.ClientError.interrupted))
+        controller.holdBegan(target: target)
+        await controller.preparation()
+        capture.emit([0.1])
+        await eventually { self.controller.text.hasSuffix(partial) }
+        controller.holdEnded()
+        await controller.settle()
+    }
+
+    func testFailedFinalKeepsThePartialInTheClient() async {
+        await takeWithPartialThenFailedFinal(.pane(surfaceID: pane, isAgent: false), partial: "half a sentence")
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "half a sentence")
+        XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: false))
+        XCTAssertEqual(
+            defaults.string(forKey: Whisper.Settings.lastAttemptKey),
+            Whisper.DictationController.ErrorReason.client(.interrupted).message,
+            "Settings still says what went wrong"
+        )
+        XCTAssertEqual(delivery.events, [])
+    }
+
+    func testFailedFinalWithSendOnReleaseKeepsThePartialOnScreen() async {
+        setSendOnRelease(true)
+        await takeWithPartialThenFailedFinal(.pane(surfaceID: pane, isAgent: false), partial: "half a sentence")
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.client(.interrupted).message))
+        XCTAssertEqual(controller.text, "half a sentence")
+        XCTAssertTrue(controller.holdsTextAfterError, "kept like a gone pane's, until dismissed")
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(controller.text, "half a sentence", "it does not clear itself")
+        XCTAssertEqual(delivery.events, [])
+        controller.discard()
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    func testFailedFinalOfASecondTakeKeepsItsPartial() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        partialInterval = .milliseconds(5)
+        transcriber.fallback = "world"
+        transcriber.enqueue(.failure(Whisper.ClientError.interrupted))
+        controller.holdBegan(target: .dictationClient)
+        await controller.preparation()
+        capture.emit([0.1])
+        await eventually { self.controller.text == "hello world" }
+        controller.holdEnded()
+        await controller.settle()
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "hello world")
+        XCTAssertEqual(controller.target, .pane(surfaceID: pane, isAgent: false))
     }
 
     func testErrorDuringClientTakeRestoresEditingText() async {

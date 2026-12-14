@@ -45,6 +45,9 @@ extension Whisper {
             case agentAwaitingPermission
             case client(ClientError)
             case other(String)
+            /// A final that failed after a partial was on screen: the partial
+            /// stays, held like a gone pane's text until dismissed.
+            indirect case keptPartial(ErrorReason)
 
             var message: String {
                 switch self {
@@ -81,6 +84,8 @@ extension Whisper {
                     NSLocalizedString("Transcription took too long.", comment: "Whisper dictation error")
                 case let .other(detail):
                     detail
+                case let .keptPartial(reason):
+                    reason.message
                 }
             }
 
@@ -88,7 +93,10 @@ extension Whisper {
             /// its text on screen until the user dismisses it, so the
             /// transcript can be copied rather than lost.
             var clearsItself: Bool {
-                self != .paneGone && self != .agentAwaitingPermission
+                switch self {
+                case .paneGone, .agentAwaitingPermission, .keptPartial: false
+                default: true
+                }
             }
         }
 
@@ -129,6 +137,11 @@ extension Whisper {
         /// cancel is swallowed.
         private var ignoringHold = false
         private var prepared = false
+        /// What the take's prepare loaded, for loading it again before the
+        /// final when a partial may have restarted the service.
+        private var takeModel: ModelCheck.Resolved?
+        /// A partial reached the screen in this take.
+        private var heardPartial = false
         private var captureRunning = false
         private var session: Session?
         /// Text the take's partials and final are appended to (a second take
@@ -282,6 +295,8 @@ extension Whisper {
             let id = take
             takeActive = true
             takeTarget = newTarget
+            takeModel = resolved
+            heardPartial = false
             prepared = false
             let session = makeSession(transcriber)
             session.onPartial = { [weak self] partial in
@@ -429,6 +444,7 @@ extension Whisper {
         private func received(partial: String, take id: Int) {
             guard id == take, takeActive else { return }
             text = Self.join(livePrefix, partial)
+            heardPartial = heardPartial || !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
 
         private func prepareSucceeded(take id: Int) {
@@ -466,17 +482,64 @@ extension Whisper {
             await prepareTask?.value
             guard id == take, let session else { return }
             do {
+                // A partial that missed its deadline got the service shut
+                // down, and the restarted one has nothing loaded.
+                if session.serviceMayHaveRestarted, let model = takeModel {
+                    do {
+                        try await transcriber.prepare(modelPath: model.modelPath, tokenizerFolder: model.tokenizerFolder)
+                    } catch let ClientError.service(detail) {
+                        throw ReleaseFailure.modelLoad(detail)
+                    }
+                    guard id == take else { return }
+                }
                 let final = try await session.finish()
                 guard id == take else { return }
                 complete(final: final)
             } catch {
                 guard id == take else { return }
-                if let error = error as? ClientError {
-                    fail(.client(error))
-                } else {
-                    fail(.other(error.localizedDescription))
+                switch error {
+                case let ReleaseFailure.modelLoad(detail):
+                    finalFailed(.modelLoad(detail))
+                case let error as ClientError:
+                    finalFailed(.client(error))
+                default:
+                    finalFailed(.other(error.localizedDescription))
                 }
             }
+        }
+
+        private enum ReleaseFailure: Error {
+            case modelLoad(String)
+        }
+
+        /// The final failed. With no partial on screen that is the error. With
+        /// one, the partial is kept rather than lost: a take for the client
+        /// opens it for editing (a second take continues the edit), and Send
+        /// on release shows the error over it, held until dismissed. Settings'
+        /// Last attempt says what went wrong either way.
+        private func finalFailed(_ reason: ErrorReason) {
+            guard heardPartial else {
+                fail(reason)
+                return
+            }
+            switch takeTarget {
+            case .dictationClient:
+                keepPartialForEditing(reason)
+            case .pane where !defaults.bool(forKey: Settings.sendOnReleaseKey):
+                keepPartialForEditing(reason)
+            case .pane:
+                errorRestoresEditing = false
+                fail(.keptPartial(reason))
+            case .tryItField, nil:
+                fail(reason)
+            }
+        }
+
+        private func keepPartialForEditing(_ reason: ErrorReason) {
+            endTake()
+            errorRestoresEditing = false
+            defaults.set(reason.message, forKey: Settings.lastAttemptKey)
+            phase = .editing
         }
 
         /// Routes a finished take by the target captured at its key-down.
@@ -551,6 +614,7 @@ extension Whisper {
             takeActive = false
             ending = false
             takeTarget = nil
+            takeModel = nil
             stopCapture()
             session?.cancel()
             session = nil
