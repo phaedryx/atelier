@@ -228,11 +228,6 @@ extension Whisper.ModelCheck {
         // actor or `@MainActor`, because `Status.init` is called from both.
         static let shared = Cache()
 
-        private struct Stamp: Equatable {
-            let modified: Date?
-            let size: Int?
-        }
-
         private struct Entry {
             let watched: [URL]
             let stamps: [Stamp?]
@@ -256,9 +251,23 @@ extension Whisper.ModelCheck {
         }
 
         /// nil for a path that is not there, which is a fact the verdict rests on too.
+        ///
+        /// Taken through symlinks, at every component: `attributesOfItem`
+        /// describes a link itself, whose date and size do not move when what
+        /// it points at is rewritten — and the check reads the target. The
+        /// resolved path is part of the stamp, so a link pointed elsewhere
+        /// differs even when both targets happen to match in date and size.
+        private struct Stamp: Equatable {
+            let resolved: String
+            let modified: Date?
+            let size: Int?
+        }
+
         private static func stamp(_ url: URL, _ fileManager: FileManager) -> Stamp? {
-            guard let attributes = try? fileManager.attributesOfItem(atPath: url.path) else { return nil }
+            let resolved = url.resolvingSymlinksInPath().path
+            guard let attributes = try? fileManager.attributesOfItem(atPath: resolved) else { return nil }
             return Stamp(
+                resolved: resolved,
                 modified: attributes[.modificationDate] as? Date,
                 size: (attributes[.size] as? NSNumber)?.intValue
             )

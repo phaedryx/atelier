@@ -351,6 +351,42 @@ final class WhisperModelCheckTests: XCTestCase {
         XCTAssertEqual(cache.evaluate(modelDirectory: l.model), .failure(.missingComponent("AudioEncoder")))
     }
 
+    /// A link's own date and size do not move when what it points at
+    /// changes, so the fingerprint must be taken through it.
+    func testCacheRechecksWhenASymlinkedTokenizerTargetChanges() throws {
+        let l = try defaultLayout(tokenizerRepo: nil)
+        let real = root.appendingPathComponent("elsewhere/tokenizer.json")
+        try touch(real)
+        let tokenizerDir = l.hfBase.appendingPathComponent("models/openai/whisper-tiny")
+        try mkdir(tokenizerDir)
+        try touch(tokenizerDir.appendingPathComponent("tokenizer_config.json"))
+        try fm.createSymbolicLink(at: tokenizerDir.appendingPathComponent("tokenizer.json"), withDestinationURL: real)
+        let cache = Whisper.ModelCheck.Cache()
+        XCTAssertEqual(cache.evaluate(modelDirectory: l.model), .success(.init(modelPath: l.model.path, tokenizerFolder: l.hfBase.path)))
+        try Data("{\"model\":".utf8).write(to: real)
+        XCTAssertEqual(cache.evaluate(modelDirectory: l.model), .failure(.tokenizerUnreadable))
+    }
+
+    /// A model directory that is itself a link, pointed somewhere else.
+    func testCacheRechecksWhenASymlinkedModelDirectoryIsRetargeted() throws {
+        let good = try defaultLayout()
+        let broken = root.appendingPathComponent("broken-model")
+        try mkdir(broken)
+        try addComponents(broken, except: "TextDecoder")
+        let link = good.hfBase.appendingPathComponent("models/argmaxinc/whisperkit-coreml/openai_whisper-tiny-link")
+        try fm.createSymbolicLink(at: link, withDestinationURL: good.model)
+        let cache = Whisper.ModelCheck.Cache()
+        guard case .success = cache.evaluate(modelDirectory: link) else {
+            return XCTFail("the link to a good model passes")
+        }
+        // Retarget in place: swap a second link over the first, so the path
+        // the cache keys on is unchanged.
+        let staging = good.hfBase.appendingPathComponent("models/argmaxinc/whisperkit-coreml/staging")
+        try fm.createSymbolicLink(at: staging, withDestinationURL: broken)
+        XCTAssertEqual(rename(staging.path, link.path), 0)
+        XCTAssertEqual(cache.evaluate(modelDirectory: link), .failure(.missingComponent("TextDecoder")))
+    }
+
     // MARK: - Status (the Settings caption and whether Enable is allowed)
 
     func testUnsetPathIsUnsetAndDisallowsEnabling() {
