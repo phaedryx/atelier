@@ -293,8 +293,9 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(delivery.lastWhileSafe?(), false)
     }
 
-    /// Mid-turn still types: typeAndSubmit's guard withholds the Returns
-    /// until the turn ends, the same as a stored prompt.
+    /// Mid-turn still types: typeAndSubmit's guard fails, so the Returns are
+    /// dropped, not held until the turn ends — the text sits in the agent's
+    /// input unsubmitted.
     func testSendOnReleaseToAgentMidTurnStillTypes() async {
         setSendOnRelease(true)
         delivery.deliverability[pane] = .midTurn
