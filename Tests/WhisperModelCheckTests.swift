@@ -145,6 +145,58 @@ final class WhisperModelCheckTests: XCTestCase {
         )
     }
 
+    // MARK: - A model outside the huggingface layout
+
+    /// `~/models/<name>`: no huggingface base four levels up, so the model
+    /// directory itself is the tokenizer folder — never `/Users` or `/`.
+    func testNonHuggingfaceLayoutUsesTheModelDirectoryAsTokenizerFolder() throws {
+        let model = root.appendingPathComponent("models/openai_whisper-tiny")
+        try mkdir(model)
+        try addComponents(model)
+        try addTokenizer(in: model)
+        XCTAssertEqual(
+            Whisper.ModelCheck.evaluate(modelDirectory: model),
+            .success(.init(modelPath: model.path, tokenizerFolder: model.path))
+        )
+    }
+
+    func testNonHuggingfaceLayoutAcceptsTheHubLayoutUnderTheModel() throws {
+        let model = root.appendingPathComponent("models/openai_whisper-tiny")
+        try mkdir(model)
+        try addComponents(model)
+        try addTokenizer(in: model.appendingPathComponent("models/openai/whisper-tiny"))
+        XCTAssertEqual(
+            Whisper.ModelCheck.evaluate(modelDirectory: model),
+            .success(.init(modelPath: model.path, tokenizerFolder: model.path))
+        )
+    }
+
+    /// Handed the model directory as its tokenizer folder, WhisperKit looks
+    /// under `<model>/models/<repo>` before `<model>`, and does not look further
+    /// when the first one fails to load — so the check must judge that one.
+    func testNonHuggingfaceLayoutSearchesTheHubLayoutUnderTheModelFirst() throws {
+        let model = root.appendingPathComponent("models/openai_whisper-tiny")
+        try mkdir(model)
+        try addComponents(model)
+        try addTokenizer(in: model)
+        let nested = model.appendingPathComponent("models/openai/whisper-tiny")
+        try addTokenizer(in: nested)
+        try Data("not json".utf8).write(to: nested.appendingPathComponent("tokenizer.json"))
+        XCTAssertEqual(Whisper.ModelCheck.evaluate(modelDirectory: model), .failure(.tokenizerUnreadable))
+    }
+
+    /// A short path has no fourth ancestor to speak of; it must not reach `/`.
+    func testShallowModelPathNeverSearchesTheFilesystemRoot() throws {
+        let model = root.appendingPathComponent("m")
+        try mkdir(model)
+        try addComponents(model)
+        try addTokenizer(in: model)
+        guard case let .success(resolved) = Whisper.ModelCheck.evaluate(modelDirectory: model) else {
+            return XCTFail("expected the tokenizer in the model directory to be found")
+        }
+        XCTAssertEqual(resolved.tokenizerFolder, model.path)
+    }
+
     func testMissingTokenizerFails() throws {
         let l = try defaultLayout(tokenizerRepo: nil)
         XCTAssertEqual(Whisper.ModelCheck.evaluate(modelDirectory: l.model), .failure(.tokenizerNotFound))

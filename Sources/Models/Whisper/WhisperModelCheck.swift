@@ -37,26 +37,25 @@ extension Whisper {
             }
 
             let repo = tokenizerRepo(for: modelDirectory, fileManager: fileManager)
-            // …/huggingface/models/<org>/<repo>/<model>: the 4th ancestor is the huggingface base.
-            var base = modelDirectory
-            for _ in 0 ..< 4 {
-                base = base.deletingLastPathComponent()
-            }
+            let tokenizerFolder = huggingfaceBase(of: modelDirectory) ?? modelDirectory
 
             // WhisperKit's search order (`ModelUtilities.loadTokenizer`): the Hub
             // layout under the tokenizer folder, that folder itself, then the model
             // directory and the Hub layout under it. It takes the first that has a
             // tokenizer.json and does not look further if that one fails to load.
-            // The base is always what gets handed to WhisperKit as its tokenizer
-            // folder, because only then is its search order exactly this list:
-            // handing it the model directory instead would make it look under
-            // `<model>/models/<repo>` before `<model>`, the reverse of here.
-            let candidates: [URL] = [
-                base.appendingPathComponent("models/\(repo)"),
-                base,
+            // In the huggingface layout the base is the tokenizer folder, so the
+            // order is base/models/<repo>, base, model, model/models/<repo>.
+            // Anywhere else the model directory is, and the same rule collapses
+            // to model/models/<repo>, then model: the Hub layout comes first.
+            var candidates: [URL] = []
+            for candidate in [
+                tokenizerFolder.appendingPathComponent("models/\(repo)"),
+                tokenizerFolder,
                 modelDirectory,
                 modelDirectory.appendingPathComponent("models/\(repo)"),
-            ]
+            ] where !candidates.contains(candidate) {
+                candidates.append(candidate)
+            }
             guard let hit = candidates.first(where: {
                 fileManager.fileExists(atPath: $0.appendingPathComponent("tokenizer.json").path)
             }) else {
@@ -69,7 +68,18 @@ extension Whisper {
             }) else {
                 return .failure(.tokenizerUnreadable)
             }
-            return .success(Resolved(modelPath: modelDirectory.path, tokenizerFolder: base.path))
+            return .success(Resolved(modelPath: modelDirectory.path, tokenizerFolder: tokenizerFolder.path))
+        }
+
+        /// `…/huggingface/models/<org>/<repo>/<model>` has its huggingface base
+        /// four levels up. Only a path that really has that shape gets it: any
+        /// other model would otherwise hand WhisperKit `/Users` or `/` as the
+        /// tokenizer folder.
+        static func huggingfaceBase(of modelDirectory: URL) -> URL? {
+            let models = modelDirectory.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            let base = models.deletingLastPathComponent()
+            guard models.lastPathComponent == "models", base.lastPathComponent == "huggingface" else { return nil }
+            return base
         }
 
         private static func isJSONObject(at url: URL, fileManager: FileManager) -> Bool {
