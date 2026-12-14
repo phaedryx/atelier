@@ -58,6 +58,16 @@ struct DictationClientOverlay: View {
         return continuesEdit || holdsTextAfterError
     }
 
+    /// A click on the backdrop discards, except while a take transcribes: a
+    /// Send on release take is past the point of no return once released,
+    /// and a stray click on the dimmed window must not throw the speech away.
+    /// Esc *does* cancel then (`DictationController.cancelOnEscape`) — that
+    /// asymmetry is deliberate: Esc is aimed, a click on a dimmed window often
+    /// is not.
+    static func backdropClickDiscards(phase: Whisper.Phase) -> Bool {
+        phase != .transcribing
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             if Self.isVisible(phase: dictation.phase, target: dictation.target, continuesEdit: continuesEdit) {
@@ -70,7 +80,11 @@ struct DictationClientOverlay: View {
                     Color.black.opacity(0.2)
                         .ignoresSafeArea()
                         // Click-outside discards; it never sends.
-                        .onTapGesture { dictation.discard() }
+                        .onTapGesture {
+                            if Self.backdropClickDiscards(phase: dictation.phase) {
+                                dictation.discard()
+                            }
+                        }
                 }
                 // Kept text — a gone pane's, or one held back from an agent at
                 // a permission prompt — takes the keyboard too, so Esc

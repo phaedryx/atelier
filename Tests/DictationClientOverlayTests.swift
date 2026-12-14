@@ -46,4 +46,18 @@ final class DictationClientOverlayTests: XCTestCase {
         XCTAssertTrue(DictationClientOverlay.showsBackdrop(phase: .recording, continuesEdit: false, holdsTextAfterError: false))
         XCTAssertTrue(DictationClientOverlay.showsBackdrop(phase: .editing, continuesEdit: true, holdsTextAfterError: false))
     }
+
+    /// A send-on-release take is past the point of no return once released:
+    /// a stray click while it transcribes must not throw the speech away.
+    /// Esc still cancels it (`DictationController.cancelOnEscape`) — that is
+    /// a deliberate act, a click on the dimmed window often is not.
+    func testBackdropClickDuringTranscribingDoesNothing() {
+        XCTAssertFalse(DictationClientOverlay.backdropClickDiscards(phase: .transcribing))
+    }
+
+    func testBackdropClickDiscardsOtherwise() {
+        for phase in [Whisper.Phase.preparing, .recording, .editing, .error("x")] {
+            XCTAssertTrue(DictationClientOverlay.backdropClickDiscards(phase: phase), "\(phase)")
+        }
+    }
 }
