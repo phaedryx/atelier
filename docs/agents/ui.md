@@ -387,7 +387,13 @@ When adding, removing, or changing keyboard shortcuts:
    (Cmd+1-9, Cmd+L) and `ContentView.commandKeyAction` (Cmd+[/], Cmd+Shift+{/},
    Cmd+W). A chord one of those swallows never reaches a menu item, so adding it
    to the menu alone does nothing.
-7. Both monitors ask **`KeyMonitorGate`** first, and a new monitor must too. The
+7. Both monitors run their body through **`WhisperKeyMonitor.reportingSwallowed`**,
+   and so does the editor's ⌘P finder monitor; a new monitor that can return
+   nil for a key-down must too. A monitor that swallows a key-down before the
+   hold-to-speak monitor runs hides it, and the hold it should have cancelled
+   as a chord — Right Command + 2 — went on to record silence and send
+   Whisper's "Thank you." with a Return.
+8. Both monitors ask **`KeyMonitorGate`** first, and a new monitor must too. The
    monitors are local, so they see key-downs in sheets, behind alerts and while
    the palette has focus; acting on all of them is how ⌘W in the New Workstream
    sheet closed the Execution tab behind it and stopped the dev stack. The gate

@@ -345,4 +345,74 @@ final class WhisperKeyMonitorTests: XCTestCase {
         XCTAssertTrue(monitor.handle(key) === key)
         XCTAssertEqual(handler.escapes, 0)
     }
+
+    // MARK: - Chords another monitor swallowed
+
+    /// ⌘1-9, ⌘L, ⌘W and the rest are swallowed by other local monitors, and a
+    /// monitor that ran first hides the key-down from this one. Right Command
+    /// + 2 then began a hold that sent Whisper's hallucination of silence.
+    /// Those monitors report what they swallow, and it counts as seen.
+    func testSwallowedKeyDownCancelsAHoldLikeAnObservedOne() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+        monitor.activate()
+        beginHold(monitor)
+        WhisperKeyMonitor.noteSwallowedKeyDown()
+        XCTAssertEqual(handler.calls, [.began(pane), .cancelled])
+    }
+
+    func testSwallowedKeyDownBeforeThresholdSuppressesTheHold() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+        monitor.activate()
+        _ = monitor.handle(flagsChanged(keyCode: rightOption, down: true))
+        clock = 0.1
+        WhisperKeyMonitor.noteSwallowedKeyDown()
+        clock = 0.3
+        monitor.tick()
+        _ = monitor.handle(flagsChanged(keyCode: rightOption, down: false))
+        XCTAssertEqual(handler.calls, [])
+    }
+
+    /// The wrapper every swallowing monitor runs its body through reports a
+    /// nil result and nothing else.
+    func testReportingSwallowedReportsOnlyANilResult() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+        monitor.activate()
+        beginHold(monitor)
+        let key = keyDown()
+        XCTAssertTrue(WhisperKeyMonitor.reportingSwallowed(key) { $0 } === key)
+        XCTAssertEqual(handler.calls, [.began(pane)], "a passed event is the Whisper monitor's own to see")
+        XCTAssertNil(WhisperKeyMonitor.reportingSwallowed(key) { _ in nil })
+        XCTAssertEqual(handler.calls, [.began(pane), .cancelled])
+    }
+
+    /// Seen by both — whichever monitor ran first — is still one chord.
+    func testKeyDownSeenTwiceIsOneCancel() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+        monitor.activate()
+        beginHold(monitor)
+        _ = monitor.handle(keyDown())
+        WhisperKeyMonitor.noteSwallowedKeyDown()
+        XCTAssertEqual(handler.calls, [.began(pane), .cancelled])
+    }
+
+    // MARK: - The main window resigning key
+
+    /// A sheet, a panel or another window taking key mid-hold means the
+    /// release may go somewhere else; like an app switch, it is a cancel.
+    func testResignKeyWhileHoldingCancels() {
+        let handler = RecordingHandler()
+        let pane = Whisper.Target.pane(surfaceID: UUID(), isAgent: false)
+        let monitor = makeMonitor(handler: handler) { [unowned self] _ in gate(target: pane) }
+        beginHold(monitor)
+        center.post(name: NSWindow.didResignKeyNotification, object: nil)
+        XCTAssertEqual(handler.calls, [.began(pane), .cancelled])
+    }
 }

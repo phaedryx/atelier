@@ -54,25 +54,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         center.delegate = self
         Self.requestNotificationAuthorization(using: center)
 
-        // Contextual shortcuts via key monitor (avoids cluttering the menu bar)
+        // Contextual shortcuts via key monitor (avoids cluttering the menu bar).
+        // Through `reportingSwallowed`, like every monitor that swallows a
+        // key-down, so hold-to-speak sees the chord whichever runs first.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-                  KeyMonitorGate.current(for: event).mayIntercept,
-                  let chars = event.charactersIgnoringModifiers
-            else { return event }
-            if let digit = chars.first?.wholeNumberValue, (1 ... 9).contains(digit) {
-                NotificationCenter.default.post(name: .switchByNumber, object: digit)
-                return nil
+            WhisperKeyMonitor.reportingSwallowed(event) { event in
+                guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                      KeyMonitorGate.current(for: event).mayIntercept,
+                      let chars = event.charactersIgnoringModifiers
+                else { return event }
+                if let digit = chars.first?.wholeNumberValue, (1 ... 9).contains(digit) {
+                    NotificationCenter.default.post(name: .switchByNumber, object: digit)
+                    return nil
+                }
+                if chars == "l" {
+                    NotificationCenter.default.post(name: .focusAddressBar, object: nil)
+                    return nil
+                }
+                return event
             }
-            if chars == "l" {
-                NotificationCenter.default.post(name: .focusAddressBar, object: nil)
-                return nil
-            }
-            return event
         }
 
-        // Hold-to-speak. It never consumes an event, so its order relative to
-        // the monitor above does not matter; it is installed once, here.
+        // Hold-to-speak, installed once, here. Its order relative to the
+        // monitor above does not matter, and not because it consumes nothing:
+        // a monitor that runs first and swallows a key-down hides it from the
+        // others, so every Atelier monitor that swallows one reports it
+        // through `WhisperKeyMonitor.reportingSwallowed`. The one event this
+        // monitor consumes, an Esc cancelling a transcribing take, is not a
+        // chord any other monitor acts on.
         let whisperKeyMonitor = WhisperKeyMonitor(handler: dictationController)
         whisperKeyMonitor.install()
         self.whisperKeyMonitor = whisperKeyMonitor

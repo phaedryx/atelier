@@ -33,7 +33,11 @@ protocol WhisperHoldHandling: AnyObject {
 /// **A lost key-up is an app switch.** Holding the key and ⌘-Tabbing away means
 /// the release goes to another app, and the machine would sit in `holding`
 /// forever. Resigning active resets it and reports a cancel, never an end —
-/// nothing should be sent into a pane the user just left.
+/// nothing should be sent into a pane the user just left. The main window
+/// resigning key is treated the same way.
+///
+/// **A key-down another monitor swallowed still counts** — see
+/// `noteSwallowedKeyDown`.
 @MainActor
 final class WhisperKeyMonitor: NSObject {
     /// The machine only begins on a tick, so one runs while the key is down.
@@ -76,6 +80,17 @@ final class WhisperKeyMonitor: NSObject {
             name: NSApplication.didResignActiveNotification,
             object: nil
         )
+        // Any window, not only the main one: a hold is only ever reported for
+        // a target in the main window (a pane, or the Try-it field Settings
+        // draws there), so while one is held the key window is the main
+        // window, and whichever window resigns key mid-hold is it. A sheet or
+        // panel taking key means the release may land there instead.
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(windowDidResignKey),
+            name: NSWindow.didResignKeyNotification,
+            object: nil
+        )
     }
 
     /// What the monitor sees: the hold key itself, and every press that makes
@@ -84,7 +99,40 @@ final class WhisperKeyMonitor: NSObject {
         .flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
     ]
 
+    /// The installed monitor, for `noteSwallowedKeyDown`.
+    private weak static var active: WhisperKeyMonitor?
+
+    /// A key-down another Atelier monitor swallowed. Local monitors run in an
+    /// order nothing here controls, and one that returns nil before this one
+    /// runs hides the key-down — so Right Command + 2 (⌘2, a tab switch) began
+    /// a hold of silence, which Whisper transcribed as "Thank you." and sent
+    /// with a Return. Every monitor that swallows a key-down reports it here,
+    /// through `reportingSwallowed`, and it counts exactly as one seen: a
+    /// second sighting of the same press is harmless, because a chord that
+    /// already suppressed the hold suppresses nothing more.
+    static func noteSwallowedKeyDown() {
+        active?.observeChord()
+    }
+
+    /// Runs a key monitor's body and reports a swallowed key-down. Every
+    /// Atelier local monitor that can return nil for a key-down runs through
+    /// this, which is what makes the order the monitors run in not matter.
+    static func reportingSwallowed(_ event: NSEvent, _ monitor: (NSEvent) -> NSEvent?) -> NSEvent? {
+        let result = monitor(event)
+        if result == nil, event.type == .keyDown {
+            noteSwallowedKeyDown()
+        }
+        return result
+    }
+
+    /// Makes this the monitor swallowed key-downs are reported to. `install`
+    /// calls it; tests call it without installing an `NSEvent` monitor.
+    func activate() {
+        Self.active = self
+    }
+
     func install() {
+        activate()
         guard eventMonitor == nil else { return }
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.eventMask) { [weak self] event in
             self?.handle(event) ?? event
@@ -116,7 +164,7 @@ final class WhisperKeyMonitor: NSObject {
         case .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown:
             // Option-click and its kin are modifier gestures too: a click
             // makes the press a chord exactly as a key does.
-            dispatch(machine.handle(.otherKeyDown(at: now())))
+            observeChord()
             if event.type == .keyDown, event.keyCode == Self.escapeKeyCode, handler.cancelOnEscape() {
                 return nil
             }
@@ -124,6 +172,11 @@ final class WhisperKeyMonitor: NSObject {
             break
         }
         return event
+    }
+
+    /// A key or a click while the hold key is down makes the press a chord.
+    private func observeChord() {
+        dispatch(machine.handle(.otherKeyDown(at: now())))
     }
 
     /// One timer tick. Internal so tests can drive the clock without waiting.
@@ -138,6 +191,10 @@ final class WhisperKeyMonitor: NSObject {
 
     @objc private func appDidResignActive(_: Notification) {
         resetForResignActive()
+    }
+
+    @objc private func windowDidResignKey(_: Notification) {
+        reset()
     }
 
     private func dispatch(_ output: Whisper.HoldMachine.Output) {

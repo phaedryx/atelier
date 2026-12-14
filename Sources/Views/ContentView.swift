@@ -499,23 +499,27 @@ struct ContentView: View {
                 // Intercept Cmd+W at the app level to close tabs instead of the window
                 guard !keyMonitorInstalled else { return }
                 keyMonitorInstalled = true
+                // Through `reportingSwallowed`, so a chord swallowed here
+                // still cancels a hold-to-speak press.
                 NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                    // A sheet, a modal or the palette gets the chord untouched:
-                    // ⌘W in the New Workstream sheet used to close the tab
-                    // behind it. See `KeyMonitorGate`.
-                    guard KeyMonitorGate.current(for: event).mayIntercept else { return event }
-                    switch commandKeyAction(
-                        charactersIgnoringModifiers: event.charactersIgnoringModifiers,
-                        modifierFlags: event.modifierFlags
-                    ) {
-                    case let .app(command):
-                        AppCommandChannel.shared.send(command)
-                        return nil // swallow the event
-                    case let .notification(name):
-                        NotificationCenter.default.post(name: name, object: nil)
-                        return nil
-                    case nil:
-                        return event
+                    WhisperKeyMonitor.reportingSwallowed(event) { event in
+                        // A sheet, a modal or the palette gets the chord untouched:
+                        // ⌘W in the New Workstream sheet used to close the tab
+                        // behind it. See `KeyMonitorGate`.
+                        guard KeyMonitorGate.current(for: event).mayIntercept else { return event }
+                        switch commandKeyAction(
+                            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                            modifierFlags: event.modifierFlags
+                        ) {
+                        case let .app(command):
+                            AppCommandChannel.shared.send(command)
+                            return nil // swallow the event
+                        case let .notification(name):
+                            NotificationCenter.default.post(name: name, object: nil)
+                            return nil
+                        case nil:
+                            return event
+                        }
                     }
                 }
             }
