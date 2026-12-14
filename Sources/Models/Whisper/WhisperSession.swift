@@ -76,7 +76,7 @@ extension Whisper {
             finished = true
             close()
             guard !buffer.isEmpty else { return "" }
-            return try await transcriber.transcribe(buffer, partial: false)
+            return try await Transcript.clean(transcriber.transcribe(buffer, partial: false))
         }
 
         /// Also drops a partial still running in the service: left alone it
@@ -117,7 +117,7 @@ extension Whisper {
                 switch result {
                 case let .success(text):
                     guard !closed else { return }
-                    onPartial?(text)
+                    onPartial?(Transcript.clean(text))
                 case let .failure(error):
                     if let error = error as? ClientError, error == .deadlineExceeded || error == .interrupted {
                         serviceMayHaveRestarted = true

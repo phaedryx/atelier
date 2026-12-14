@@ -232,6 +232,29 @@ final class WhisperSessionTests: XCTestCase {
         try await until { partials == ["one", "one two"] }
     }
 
+    /// Whisper writes [BLANK_AUDIO] for silence; it is not speech and must
+    /// never show as live text.
+    func testPartialDropsNonSpeechAnnotations() async throws {
+        session.start()
+        session.append([1])
+        try await tick()
+        try await until { transcriber.calls.count == 1 }
+        transcriber.resolve(0, with: "[BLANK_AUDIO] hello")
+        try await until { partials == ["hello"] }
+    }
+
+    /// The final is what Send on release delivers, so an annotation there
+    /// would be typed into the pane and submitted.
+    func testFinishDropsNonSpeechAnnotations() async throws {
+        session.start()
+        session.append([1])
+        let finish = Task { try await session.finish() }
+        try await until { transcriber.calls.count == 1 }
+        transcriber.resolve(0, with: "[BLANK_AUDIO]")
+        let text = try await finish.value
+        XCTAssertEqual(text, "")
+    }
+
     func testPartialSkippedWhileOneInFlight() async throws {
         session.start()
         session.append([1])
