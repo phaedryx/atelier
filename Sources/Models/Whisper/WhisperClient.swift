@@ -7,8 +7,9 @@ protocol WhisperTranscribing: Sendable {
     func prepare(modelPath: String, tokenizerFolder: String) async throws
     /// `partial`: a live transcription the service may drop for a final.
     func transcribe(_ samples: [Float], partial: Bool) async throws -> String
-    /// Drops the partial the service is running and any queued behind it.
-    /// Fire and forget: nothing waits on a partial being given up.
+    /// Drops the partial the service is executing now, if any; queued
+    /// partials, loads and finals are untouched. Fire and forget: nothing
+    /// waits on a partial being given up.
     func cancelPartials()
 }
 
