@@ -444,26 +444,28 @@ final class WhisperDictationControllerTests: XCTestCase {
     }
 
     /// With Send on release off, an empty take used to open an empty editor
-    /// that took the keyboard and dimmed the window. It says no speech instead,
-    /// as Send on release does.
+    /// that took the keyboard and dimmed the window. Nothing said is nothing
+    /// done: no editor, and no warning either.
     func testReleaseWhileArmingIsAnEmptyFinal() async {
         controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
         await controller.preparation()
         controller.holdEnded()
         await controller.settle()
-        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.noSpeech.message))
+        XCTAssertEqual(controller.phase, .idle)
         XCTAssertEqual(controller.text, "")
-        XCTAssertFalse(controller.holdsTextAfterError)
+        XCTAssertNil(controller.target)
         XCTAssertEqual(transcriber.transcribed, [], "nothing was captured, so nothing is transcribed")
         XCTAssertEqual(capture.stopCount, 1)
     }
 
-    func testEmptyFinalWithoutSendOnReleaseIsNoSpeechError() async {
+    /// A hold with nothing said is a no-op: no editor, no warning dot.
+    func testEmptyFinalWithoutSendOnReleaseIsANoOp() async {
+        defaults.set("", forKey: Whisper.Settings.lastAttemptKey)
         await take(.pane(surfaceID: pane, isAgent: false), final: "  ")
-        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.noSpeech.message))
-        XCTAssertEqual(controller.text, "")
-        await eventually { self.controller.phase == .idle }
         XCTAssertEqual(controller.phase, .idle)
+        XCTAssertEqual(controller.text, "")
+        XCTAssertNil(controller.target)
+        XCTAssertEqual(defaults.string(forKey: Whisper.Settings.lastAttemptKey), "")
     }
 
     /// Continuing an edit, an empty take returns to the text being edited.
@@ -660,13 +662,33 @@ final class WhisperDictationControllerTests: XCTestCase {
 
     // MARK: - Errors
 
-    func testEmptyFinalWithSendOnReleaseIsNoSpeechError() async {
+    func testEmptyFinalWithSendOnReleaseIsANoOp() async {
         setSendOnRelease(true)
         await take(.pane(surfaceID: pane, isAgent: false), final: "  ")
-        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.noSpeech.message))
+        XCTAssertEqual(controller.phase, .idle)
         XCTAssertEqual(delivery.events, [])
-        await eventually { self.controller.phase == .idle }
-        XCTAssertEqual(controller.phase, .idle, "errors clear themselves after errorDisplay")
+    }
+
+    /// Words were on screen, so an empty final is a failed final, not
+    /// silence: the words are kept, never dropped without a trace.
+    func testEmptyFinalAfterAPartialWithSendOnReleaseKeepsThePartial() async {
+        setSendOnRelease(true)
+        await takeWithPartialThenFailedFinal(
+            .pane(surfaceID: pane, isAgent: false), partial: "half a sentence", final: .success(" ")
+        )
+        XCTAssertEqual(controller.phase, .error(Whisper.DictationController.ErrorReason.noSpeech.message))
+        XCTAssertEqual(controller.text, "half a sentence")
+        XCTAssertTrue(controller.holdsTextAfterError)
+        XCTAssertEqual(delivery.events, [])
+    }
+
+    func testEmptyFinalAfterAPartialOpensThePartialForEditing() async {
+        await takeWithPartialThenFailedFinal(
+            .pane(surfaceID: pane, isAgent: false), partial: "half a sentence", final: .success("")
+        )
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "half a sentence")
+        XCTAssertEqual(delivery.events, [])
     }
 
     func testServiceErrorStopsCaptureAndShowsError() async {
@@ -719,11 +741,15 @@ final class WhisperDictationControllerTests: XCTestCase {
     }
 
     /// Run until a partial is on screen, then fail the final.
-    private func takeWithPartialThenFailedFinal(_ target: Whisper.Target, partial: String) async {
+    private func takeWithPartialThenFailedFinal(
+        _ target: Whisper.Target,
+        partial: String,
+        final: Result<String, any Error> = .failure(Whisper.ClientError.interrupted)
+    ) async {
         partialInterval = .milliseconds(5)
         makeController()
         transcriber.fallback = partial
-        transcriber.enqueue(.failure(Whisper.ClientError.interrupted))
+        transcriber.enqueue(final)
         controller.holdBegan(target: target)
         await controller.preparation()
         capture.emit([0.1])

@@ -546,6 +546,13 @@ extension Whisper {
         private func complete(final raw: String) {
             let final = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             let kind = takeTarget
+            // Words were on screen, so an empty final is a failed final, not
+            // silence: the words are kept rather than dropped unseen. Before
+            // `endTake`, which `finalFailed` needs undone (it reads the target).
+            if final.isEmpty, heardPartial, case .pane = kind {
+                finalFailed(.noSpeech)
+                return
+            }
             endTake()
             errorRestoresEditing = false
 
@@ -555,9 +562,10 @@ extension Whisper {
                 // used to open an empty editor that took the keyboard and
                 // dimmed the window for nothing. A pane take is never
                 // continuing an edit — that is a `.dictationClient` take.
+                // Nothing said is nothing done: no editor and no warning dot.
+                // (Words already on screen were handled above.)
                 guard !final.isEmpty else {
-                    text = ""
-                    fail(.noSpeech)
+                    resetToIdle()
                     return
                 }
                 guard defaults.bool(forKey: Settings.sendOnReleaseKey) else {
