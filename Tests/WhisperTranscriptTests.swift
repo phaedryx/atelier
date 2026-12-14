@@ -40,4 +40,18 @@ final class WhisperTranscriptTests: XCTestCase {
     func testPlainSpeechIsUnchanged() {
         XCTAssertEqual(clean("rename the branch to fix-dictation."), "rename the branch to fix-dictation.")
     }
+
+    /// On silence Whisper can also write bare punctuation, which Send on
+    /// release would type and submit. No letter or digit means nothing said.
+    func testPunctuationAloneIsEmpty() {
+        XCTAssertEqual(clean("."), "")
+        XCTAssertEqual(clean(" ... "), "")
+        XCTAssertEqual(clean("[BLANK_AUDIO] ."), "")
+        XCTAssertEqual(clean("-"), "")
+    }
+
+    func testShortSpokenAnswersStay() {
+        XCTAssertEqual(clean("y"), "y")
+        XCTAssertEqual(clean("2."), "2.")
+    }
 }

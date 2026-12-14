@@ -33,9 +33,14 @@ extension Whisper {
         static func clean(_ raw: String) -> String {
             let range = NSRange(raw.startIndex..., in: raw)
             let stripped = annotation.stringByReplacingMatches(in: raw, range: range, withTemplate: " ")
-            return stripped
+            let text = stripped
                 .split(whereSeparator: \.isWhitespace)
                 .joined(separator: " ")
+            // On silence Whisper can also write bare punctuation ("."), which
+            // Send on release would type and submit. No letter or digit is
+            // nothing said.
+            guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return "" }
+            return text
         }
     }
 }
