@@ -60,4 +60,22 @@ final class DictationClientOverlayTests: XCTestCase {
             XCTAssertTrue(DictationClientOverlay.backdropClickDiscards(phase: phase), "\(phase)")
         }
     }
+
+    // MARK: - The field through a second take's arming
+
+    /// The hold key is a modifier the user types with: a slow Option chord
+    /// while editing begins a second take and cancels it. Unmounting the field
+    /// at `.arming` lost that keystroke and reset the caret.
+    func testContinuingTakeKeepsTheFieldUntilRecording() {
+        XCTAssertTrue(DictationClientView.keepsField(phase: .arming, continuesEdit: true))
+        XCTAssertTrue(DictationClientView.keepsField(phase: .preparing, continuesEdit: true))
+        XCTAssertFalse(DictationClientView.keepsField(phase: .recording, continuesEdit: true))
+        XCTAssertFalse(DictationClientView.keepsField(phase: .transcribing, continuesEdit: true))
+    }
+
+    func testFieldIsOnlyForAnEdit() {
+        XCTAssertTrue(DictationClientView.keepsField(phase: .editing, continuesEdit: true))
+        XCTAssertFalse(DictationClientView.keepsField(phase: .arming, continuesEdit: false))
+        XCTAssertFalse(DictationClientView.keepsField(phase: .error("x"), continuesEdit: true))
+    }
 }

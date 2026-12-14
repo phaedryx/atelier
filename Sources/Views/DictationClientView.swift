@@ -92,7 +92,8 @@ struct DictationClientOverlay: View {
                 // reached `.editing`. Self-clearing errors never do.
                 DictationClientView(
                     dictation: dictation,
-                    ownsKeyboard: continuesEdit || dictation.holdsTextAfterError
+                    ownsKeyboard: continuesEdit || dictation.holdsTextAfterError,
+                    continuesEdit: continuesEdit
                 )
                 // Left hit-testable even without the backdrop: the warning
                 // dot's tooltip needs hover, and the panel has no action to
@@ -111,12 +112,30 @@ struct DictationClientOverlay: View {
 }
 
 /// The panel itself. Read-only text with the indicator dot while a take runs;
-/// a focused field in `.editing`.
+/// a focused field in `.editing`, kept through a continuing take's arming.
 struct DictationClientView: View {
+    /// The editable field is up in `.editing`, and stays up — still first
+    /// responder — while a take continuing that edit is arming or preparing.
+    /// The hold key is a modifier the user also types with, so a slow chord
+    /// such as Option-e begins a second take and cancels it 200 ms later; the
+    /// keystroke that cancels it arrives while the take is still arming.
+    /// Swapping in read-only text there unmounted the field, the cancel put
+    /// `.editing` back a run-loop later, and the é and the caret were lost.
+    /// Only once the mic is recording does the field give way to live text.
+    static func keepsField(phase: Whisper.Phase, continuesEdit: Bool) -> Bool {
+        switch phase {
+        case .editing: true
+        case .arming, .preparing: continuesEdit
+        default: false
+        }
+    }
+
     @ObservedObject var dictation: Whisper.DictationController
     /// The client holds an edit: it takes the keyboard from the pane, so Enter
     /// and Esc reach it, and hands it back when it goes.
     let ownsKeyboard: Bool
+    /// A take continuing the edit (`DictationClientOverlay.continuesEdit`).
+    let continuesEdit: Bool
 
     private enum Focus: Hashable {
         case field
@@ -162,7 +181,7 @@ struct DictationClientView: View {
 
     @ViewBuilder
     private var content: some View {
-        if dictation.phase == .editing {
+        if showsField {
             // Return submits a macOS text field even on the vertical axis;
             // Option-Return is the line break.
             TextField("Dictated text", text: $dictation.text, axis: .vertical)
@@ -197,6 +216,10 @@ struct DictationClientView: View {
         }
     }
 
+    private var showsField: Bool {
+        Self.keepsField(phase: dictation.phase, continuesEdit: continuesEdit)
+    }
+
     private var isError: Bool {
         if case .error = dictation.phase {
             return true
@@ -218,7 +241,7 @@ struct DictationClientView: View {
             // which the Ghostty surface is — see `CommandPaletteView`.
             window.makeFirstResponder(nil)
         }
-        let wanted: Focus? = dictation.phase == .editing ? .field : (isError ? .panel : nil)
+        let wanted: Focus? = showsField ? .field : (isError ? .panel : nil)
         // One turn later, so a field inserted by this same phase change exists.
         DispatchQueue.main.async {
             guard !didDisappear else { return }

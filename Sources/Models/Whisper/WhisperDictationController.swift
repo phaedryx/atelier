@@ -343,7 +343,13 @@ extension Whisper {
             endTake()
             errorRestoresEditing = false
             phase = phaseBeforeHold
-            text = textBeforeHold
+            // Only when a partial changed it. The cancel usually comes from a
+            // chord typed into the client's field, which stays mounted through
+            // `.arming`; even an identical assignment publishes and resets that
+            // field's caret, a moment before the keystroke lands in it.
+            if text != textBeforeHold {
+                text = textBeforeHold
+            }
             target = targetBeforeHold
         }
 

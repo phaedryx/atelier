@@ -588,6 +588,21 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(delivery.events, [])
     }
 
+    /// A chord cancelling a second take in `.arming` must leave the edit's text
+    /// untouched — not even reassigned to the same string — so the field the
+    /// client kept up keeps its caret and the keystroke lands in it.
+    func testCancelledSecondTakeInArmingDoesNotRewriteText() async {
+        await take(.pane(surfaceID: pane, isAgent: false), final: "hello")
+        var writes: [String] = []
+        controller.$text.dropFirst().sink { writes.append($0) }.store(in: &cancellables)
+        controller.holdBegan(target: .dictationClient)
+        XCTAssertEqual(controller.phase, .arming)
+        controller.holdCancelled()
+        XCTAssertEqual(controller.phase, .editing)
+        XCTAssertEqual(controller.text, "hello")
+        XCTAssertEqual(writes, [], "text is published only when it changes")
+    }
+
     // MARK: - Errors
 
     func testEmptyFinalWithSendOnReleaseIsNoSpeechError() async {
