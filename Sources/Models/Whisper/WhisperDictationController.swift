@@ -234,6 +234,12 @@ extension Whisper {
             }
             pendingRestore = nil
             shownError = nil
+            // A hold that is not continuing an edit starts empty: a Try-it
+            // take leaves its final here for the field, and a pane take after
+            // it would otherwise show that under "Listening…".
+            if !resumesEditing {
+                text = ""
+            }
 
             phaseBeforeHold = resumesEditing ? .editing : .idle
             textBeforeHold = text

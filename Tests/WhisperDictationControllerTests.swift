@@ -373,6 +373,15 @@ final class WhisperDictationControllerTests: XCTestCase {
         XCTAssertEqual(controller.text, "")
     }
 
+    /// A Try-it take leaves its final in `text` for the field to take. A pane
+    /// take after it must not show that text under "Listening…".
+    func testPaneHoldAfterTryItTakeStartsWithEmptyText() async {
+        await take(.tryItField, final: "testing")
+        controller.holdBegan(target: .pane(surfaceID: pane, isAgent: false))
+        XCTAssertEqual(controller.phase, .arming)
+        XCTAssertEqual(controller.text, "")
+    }
+
     func testSuccessfulPaneTakeLeavesLastAttempt() async {
         defaults.set("No speech detected.", forKey: Whisper.Settings.lastAttemptKey)
         await take(.pane(surfaceID: pane, isAgent: false), final: "hello")

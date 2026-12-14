@@ -223,6 +223,29 @@ final class WhisperTargetGateTests: XCTestCase {
         XCTAssertEqual(mirror.text, "hello there")
     }
 
+    /// A chord in the field (the hold key is Option, which types) begins and
+    /// cancels a take that never produced text. What the user typed stays.
+    func testTryItMirrorKeepsTypedTextThroughACancelledTake() {
+        var mirror = Whisper.TryItMirror()
+        mirror.text = "typed by hand"
+        mirror.observe(target: .tryItField, text: "")
+        XCTAssertEqual(mirror.text, "typed by hand")
+        mirror.observe(target: nil, text: "")
+        XCTAssertEqual(mirror.text, "typed by hand")
+    }
+
+    /// Partials replace the field while they run; a take cancelled after them
+    /// puts back what the field held before it.
+    func testTryItMirrorRestoresTypedTextWhenATakeWithPartialsIsCancelled() {
+        var mirror = Whisper.TryItMirror()
+        mirror.text = "typed by hand"
+        mirror.observe(target: .tryItField, text: "")
+        mirror.observe(target: .tryItField, text: "noise")
+        XCTAssertEqual(mirror.text, "noise")
+        mirror.observe(target: nil, text: "")
+        XCTAssertEqual(mirror.text, "typed by hand")
+    }
+
     func testTryItMirrorIgnoresPaneTakes() {
         var mirror = Whisper.TryItMirror()
         mirror.observe(target: .tryItField, text: "mine")

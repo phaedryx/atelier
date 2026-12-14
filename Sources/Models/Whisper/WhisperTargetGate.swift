@@ -142,18 +142,31 @@ extension Whisper {
     /// take owns it. That take ends in the same pass that clears `target`, so
     /// the first observation with another target is the final (or the
     /// cleared text of a cancel or an error) and is taken before letting go.
+    ///
+    /// **Only text the take produced replaces the field.** The hold key is a
+    /// modifier the user types with, so a chord in the field begins a take and
+    /// cancels it a moment later, and the take starts with empty text. Copying
+    /// that over the field wiped whatever had been typed. So an empty value
+    /// never lands, and a take that ends without a final — a cancel, an error,
+    /// silence — puts back what the field held when it began.
     struct TryItMirror: Equatable {
         /// Settable: the field stays editable between takes.
         var text = ""
         private var following = false
+        private var textBeforeTake = ""
 
         mutating func observe(target: Target?, text newText: String) {
             if target == .tryItField {
-                following = true
-                text = newText
+                if !following {
+                    following = true
+                    textBeforeTake = text
+                }
+                if !newText.isEmpty {
+                    text = newText
+                }
             } else if following {
                 following = false
-                text = newText
+                text = newText.isEmpty ? textBeforeTake : newText
             }
         }
     }
