@@ -140,6 +140,19 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
         }
     }
 
+    private var _cancelPartialsCalls = 0
+
+    var cancelPartialsCalls: Int {
+        lock.withLock { _cancelPartialsCalls }
+    }
+
+    /// What the service does with it: the queue drops the running partial.
+    func cancelPartials() {
+        lock.withLock { _cancelPartialsCalls += 1 }
+        let queue = queue
+        Task { await queue.cancelPartials() }
+    }
+
     func resolve(_ index: Int, with text: String) {
         let continuation = lock.withLock { () -> CheckedContinuation<String, any Error>? in
             guard let continuation = pending.removeValue(forKey: index) else {
@@ -348,5 +361,40 @@ final class WhisperSessionTests: XCTestCase {
 
     func testDefaultPartialLimitIsThirtySecondsOfSixteenKilohertzAudio() {
         XCTAssertEqual(Whisper.Session.defaultPartialSampleLimit, 30 * 16000)
+    }
+
+    // MARK: - Closing with a partial running
+
+    /// Closing used to stop the loop but leave the running partial to finish
+    /// in the service, where the next hold's load queued behind it.
+    func testCancelWithAPartialRunningAsksTheServiceToDropIt() async throws {
+        session.start()
+        session.append([1])
+        try await tick()
+        try await until { transcriber.started == [0] }
+        session.cancel()
+        XCTAssertEqual(transcriber.cancelPartialsCalls, 1)
+        try await drain()
+        XCTAssertEqual(partials, [])
+    }
+
+    func testCancelWithNoPartialRunningSendsNothing() {
+        session.start()
+        session.append([1])
+        session.cancel()
+        XCTAssertEqual(transcriber.cancelPartialsCalls, 0)
+    }
+
+    /// The final preempts a running partial itself; it needs no cancel.
+    func testFinishDoesNotSendACancel() async throws {
+        session.start()
+        session.append([1])
+        try await tick()
+        try await until { transcriber.started == [0] }
+        let finish = Task { try await session.finish() }
+        try await until { transcriber.started.contains(1) }
+        transcriber.resolve(1, with: "final")
+        _ = try await finish.value
+        XCTAssertEqual(transcriber.cancelPartialsCalls, 0)
     }
 }

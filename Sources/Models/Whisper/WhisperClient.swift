@@ -7,6 +7,9 @@ protocol WhisperTranscribing: Sendable {
     func prepare(modelPath: String, tokenizerFolder: String) async throws
     /// `partial`: a live transcription the service may drop for a final.
     func transcribe(_ samples: [Float], partial: Bool) async throws -> String
+    /// Drops the partial the service is running and any queued behind it.
+    /// Fire and forget: nothing waits on a partial being given up.
+    func cancelPartials()
 }
 
 extension Whisper {
@@ -66,6 +69,13 @@ extension Whisper {
                     }
                 }
             }
+        }
+
+        /// Best effort, on a proxy whose errors go nowhere, like `recover`'s
+        /// shutdown: a cancel that does not arrive costs only the wait it
+        /// was meant to save.
+        func cancelPartials() {
+            makeProxy { _ in }?.cancelPartials()
         }
 
         private func call<T: Sendable>(

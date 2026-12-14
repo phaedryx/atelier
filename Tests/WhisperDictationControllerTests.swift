@@ -68,6 +68,8 @@ private final class FakeTranscriber: WhisperTranscribing, @unchecked Sendable {
         }
     }
 
+    func cancelPartials() {}
+
     func releasePrepare() {
         let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
             defer { heldPrepare = nil }

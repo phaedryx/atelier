@@ -68,6 +68,10 @@ private final class FakeService: NSObject, WhisperServiceProtocol, @unchecked Se
     func shutdown() {
         log.record("shutdown")
     }
+
+    func cancelPartials() {
+        log.record("cancelPartials")
+    }
 }
 
 final class WhisperClientTests: XCTestCase {
@@ -103,6 +107,12 @@ final class WhisperClientTests: XCTestCase {
         _ = try await c.transcribe([0], partial: true)
         _ = try await c.transcribe([0], partial: false)
         XCTAssertEqual(log.events, ["transcribe partial", "transcribe"])
+    }
+
+    func testCancelPartialsReachesTheService() {
+        let log = WireLog()
+        client(.reply("x", nil), log: log).cancelPartials()
+        XCTAssertEqual(log.events, ["cancelPartials"])
     }
 
     func testTranscribeReturnsServiceText() async throws {

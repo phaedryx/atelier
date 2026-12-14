@@ -43,6 +43,13 @@ final class WhisperService: NSObject, WhisperServiceProtocol {
         }
     }
 
+    func cancelPartials() {
+        let engine = engine
+        Task {
+            await engine.cancelPartials()
+        }
+    }
+
     /// Not routed through the engine: its serial chain is what a hung call blocks.
     /// launchd relaunches the service on the next connection.
     func shutdown() {

@@ -160,4 +160,37 @@ final class WhisperWorkQueueTests: XCTestCase {
         let text = try await queue.run(.partial) { try await partial.work() }
         XCTAssertEqual(text, "partial")
     }
+
+    /// A session that closes with a partial running asks for it to be
+    /// dropped, so the next hold's load does not queue behind it.
+    func testCancelPartialsLetsAQueuedLoadRun() async throws {
+        let queue = WhisperWorkQueue()
+        let partial = Gate(), load = Gate()
+        let p = Task { try await queue.run(.partial) { try await partial.work() } }
+        try await until { partial.started }
+        let l = Task { try await queue.run(.load) { try await load.work() } }
+        await queue.cancelPartials()
+        try await until { load.started }
+        XCTAssertTrue(partial.cancelled)
+        load.open("loaded")
+        let loaded = try await l.value
+        XCTAssertEqual(loaded, "loaded")
+        do {
+            _ = try await p.value
+            XCTFail("a cancelled partial must not produce text")
+        } catch {}
+    }
+
+    func testCancelPartialsLeavesALoadAlone() async throws {
+        let queue = WhisperWorkQueue()
+        let load = Gate()
+        let l = Task { try await queue.run(.load) { try await load.work() } }
+        try await until { load.started }
+        await queue.cancelPartials()
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(load.cancelled)
+        load.open("loaded")
+        let loaded = try await l.value
+        XCTAssertEqual(loaded, "loaded")
+    }
 }

@@ -12,7 +12,8 @@ extension Whisper {
     /// final is sent as one, so the service drops a partial still running
     /// rather than make the user wait for it.
     /// `finish()` and `cancel()` close the session, and a partial that resolves
-    /// after that is discarded rather than overwriting the final text.
+    /// after that is discarded rather than overwriting the final text;
+    /// `cancel()` also asks the service to drop it.
     @MainActor final class Session {
         var onPartial: ((String) -> Void)?
         /// A partial missed its deadline or lost the connection. The client
@@ -75,8 +76,15 @@ extension Whisper {
             return try await transcriber.transcribe(buffer, partial: false)
         }
 
+        /// Also drops a partial still running in the service: left alone it
+        /// runs to the end of the buffer, and the next hold's load queues
+        /// behind it. `finish` needs no such thing, because the final it sends
+        /// preempts partials itself.
         func cancel() {
             close()
+            if partialInFlight {
+                transcriber.cancelPartials()
+            }
         }
 
         private func close() {

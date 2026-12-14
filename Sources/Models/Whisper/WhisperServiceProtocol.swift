@@ -14,6 +14,10 @@ import Foundation
     /// the app recovers a service stuck behind a hung WhisperKit call, since invalidating the
     /// connection leaves launchd's process — and its blocked chain — in place for the next one.
     func shutdown()
+    /// Cancels the running partial and marks queued ones stale, as a final
+    /// does, without queueing anything. Sent when a session closes with a
+    /// partial still running, so the next hold's load does not wait behind it.
+    func cancelPartials()
 }
 
 /// How samples travel over XPC: Float32, native byte order, packed. Lives here rather than

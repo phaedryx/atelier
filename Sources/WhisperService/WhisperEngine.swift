@@ -32,6 +32,12 @@ actor WhisperEngine {
         try await queue.run(partial ? .partial : .final) { try await self.run(samples) }
     }
 
+    /// Outside the chain, as a final's preemption is: it is how a partial
+    /// still running for a closed session gets out of the next load's way.
+    func cancelPartials() async {
+        await queue.cancelPartials()
+    }
+
     private func load(modelPath: String, tokenizerFolder: String) async throws {
         if kit != nil, loadedModelPath == modelPath {
             return

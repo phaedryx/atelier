@@ -59,6 +59,13 @@ actor WhisperWorkQueue {
         return try await task.value
     }
 
+    /// What a final does to partials, without a final: cancels the one
+    /// running and marks those queued stale. A closed session sends it, so the
+    /// next hold's load does not queue behind a partial nobody will read.
+    func cancelPartials() {
+        supersedePartials()
+    }
+
     private func isStale(_ ticket: Int) -> Bool {
         ticket != generation
     }
