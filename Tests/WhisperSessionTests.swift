@@ -313,4 +313,40 @@ final class WhisperSessionTests: XCTestCase {
         try await drain()
         XCTAssertEqual(partials, [])
     }
+
+    // MARK: - Long holds
+
+    /// Each partial transcribes the whole buffer so far, so on a long hold
+    /// they grow until one misses the 60 s deadline and the service is shut
+    /// down under the final. Past the limit, only the final runs.
+    func testNoPartialsOnceTheBufferPassesTheLimit() async throws {
+        session = Whisper.Session(transcriber: transcriber, partialInterval: .seconds(1), partialSampleLimit: 3, clock: clock)
+        session.onPartial = { [weak self] in self?.partials.append($0) }
+        session.start()
+        session.append([1, 2, 3])
+        try await tick()
+        try await until { transcriber.calls.count == 1 }
+        transcriber.resolve(0, with: "one")
+        try await until { partials == ["one"] }
+
+        session.append([4])
+        try await tick()
+        try await tick()
+        try await drain()
+        XCTAssertEqual(transcriber.calls.count, 1, "past the limit no partial is asked for")
+
+        // Indexed off the live count, so a red run cannot resolve a partial
+        // in the final's place and wait forever.
+        let finalIndex = transcriber.calls.count
+        let finish = Task { try await session.finish() }
+        try await until { transcriber.calls.count == finalIndex + 1 }
+        XCTAssertEqual(transcriber.calls[finalIndex], [1, 2, 3, 4], "the final still has everything")
+        transcriber.resolve(finalIndex, with: "all of it")
+        let final = try await finish.value
+        XCTAssertEqual(final, "all of it")
+    }
+
+    func testDefaultPartialLimitIsThirtySecondsOfSixteenKilohertzAudio() {
+        XCTAssertEqual(Whisper.Session.defaultPartialSampleLimit, 30 * 16000)
+    }
 }

@@ -24,13 +24,24 @@ extension Whisper {
         private var partialInFlight = false
         private var closed = false
 
+        /// Thirty seconds of 16 kHz audio (`AudioCapture.sampleRate`). Every
+        /// partial transcribes the whole buffer so far, so on a long hold they
+        /// grow until one misses the client's 60 s deadline, and the recovery
+        /// that follows shuts the service down under the final. Past this,
+        /// only the final runs.
+        static let defaultPartialSampleLimit = 30 * 16000
+
+        private let partialSampleLimit: Int
+
         init(
             transcriber: any WhisperTranscribing,
             partialInterval: Duration = .seconds(1),
+            partialSampleLimit: Int = Session.defaultPartialSampleLimit,
             clock: any Clock<Duration> = ContinuousClock()
         ) {
             self.transcriber = transcriber
             self.partialInterval = partialInterval
+            self.partialSampleLimit = partialSampleLimit
             self.clock = clock
         }
 
@@ -71,7 +82,7 @@ extension Whisper {
         }
 
         private func requestPartial() {
-            guard !closed, !partialInFlight, !buffer.isEmpty else { return }
+            guard !closed, !partialInFlight, !buffer.isEmpty, buffer.count <= partialSampleLimit else { return }
             partialInFlight = true
             let snapshot = buffer
             let transcriber = transcriber
