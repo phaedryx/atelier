@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// the scene body or `applicationDidFinishLaunching`, both of which skip it
     /// under XCTest — and the XPC client is never made in a test run.
     lazy var dictationController = Whisper.DictationController(
-        transcriber: Whisper.XPCClient(),
+        transcriber: Whisper.SpeechGatedTranscriber(inner: Whisper.XPCClient()),
         capture: Whisper.AudioCapture(),
         delivery: Whisper.SurfaceDelivery()
     )
