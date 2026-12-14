@@ -254,7 +254,7 @@ extension Whisper {
                 return
             }
             let resolved: ModelCheck.Resolved
-            switch ModelCheck.evaluate(modelDirectory: URL(fileURLWithPath: path)) {
+            switch ModelCheck.Cache.shared.evaluate(modelDirectory: URL(fileURLWithPath: path)) {
             case let .failure(failure):
                 fail(.modelCheck(failure))
                 return

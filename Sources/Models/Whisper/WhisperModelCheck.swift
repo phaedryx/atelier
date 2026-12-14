@@ -22,20 +22,44 @@ extension Whisper {
         static let components = ["MelSpectrogram", "AudioEncoder", "TextDecoder"]
 
         static func evaluate(modelDirectory: URL, fileManager: FileManager = .default) -> Result<Resolved, Failure> {
+            check(modelDirectory: modelDirectory, fileManager: fileManager).result
+        }
+
+        /// The verdict, and every path it depended on — present or absent —
+        /// so `Cache` can tell when it might have changed.
+        fileprivate static func check(
+            modelDirectory: URL,
+            fileManager: FileManager
+        ) -> (result: Result<Resolved, Failure>, watched: [URL]) {
+            var watched = [modelDirectory]
+            let result = check(modelDirectory: modelDirectory, fileManager: fileManager, watched: &watched)
+            return (result, watched)
+        }
+
+        private static func check(
+            modelDirectory: URL,
+            fileManager: FileManager,
+            watched: inout [URL]
+        ) -> Result<Resolved, Failure> {
             var isDirectory: ObjCBool = false
             guard fileManager.fileExists(atPath: modelDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
                 return .failure(.notADirectory)
             }
 
             for name in components {
-                let present = ["mlmodelc", "mlpackage"].contains {
-                    fileManager.fileExists(atPath: modelDirectory.appendingPathComponent("\(name).\($0)").path)
-                }
+                let paths = ["mlmodelc", "mlpackage"].map { modelDirectory.appendingPathComponent("\(name).\($0)") }
+                watched += paths
+                let present = paths.contains { fileManager.fileExists(atPath: $0.path) }
                 if !present {
                     return .failure(.missingComponent(name))
                 }
             }
 
+            // The variant comes from these when they exist.
+            watched += [
+                modelDirectory.appendingPathComponent("TextDecoder.mlmodelc/metadata.json"),
+                modelDirectory.appendingPathComponent("AudioEncoder.mlmodelc/metadata.json"),
+            ]
             let repo = tokenizerRepo(for: modelDirectory, fileManager: fileManager)
             let tokenizerFolder = huggingfaceBase(of: modelDirectory) ?? modelDirectory
 
@@ -55,6 +79,11 @@ extension Whisper {
                 modelDirectory.appendingPathComponent("models/\(repo)"),
             ] where !candidates.contains(candidate) {
                 candidates.append(candidate)
+            }
+            // Every candidate, not just the hit: one appearing earlier in the
+            // order changes which tokenizer WhisperKit loads.
+            for candidate in candidates {
+                watched += ["tokenizer.json", "tokenizer_config.json"].map { candidate.appendingPathComponent($0) }
             }
             guard let hit = candidates.first(where: {
                 fileManager.fileExists(atPath: $0.appendingPathComponent("tokenizer.json").path)
@@ -183,6 +212,60 @@ extension Whisper {
     }
 }
 
+extension Whisper.ModelCheck {
+    /// The last verdict per model directory, reused while nothing it read has
+    /// changed on disk.
+    ///
+    /// A hold checks the model before anything touches the mic, on the main
+    /// thread, and so does the key monitor's gate for every hold-key press in
+    /// the Try-it field — and the check parses tokenizer.json, which is
+    /// megabytes. What makes reuse safe is the fingerprint: the modification
+    /// date and size of every path the check looked at, including the ones it
+    /// found absent, so a file that changes, goes or appears forces a recheck.
+    /// Stat calls are all a cache hit costs.
+    final class Cache: @unchecked Sendable {
+        // @unchecked: `entries` is read and written only under `lock`. Not an
+        // actor or `@MainActor`, because `Status.init` is called from both.
+        static let shared = Cache()
+
+        private struct Stamp: Equatable {
+            let modified: Date?
+            let size: Int?
+        }
+
+        private struct Entry {
+            let watched: [URL]
+            let stamps: [Stamp?]
+            let result: Result<Resolved, Failure>
+        }
+
+        private let lock = NSLock()
+        private var entries: [String: Entry] = [:]
+
+        func evaluate(modelDirectory: URL, fileManager: FileManager = .default) -> Result<Resolved, Failure> {
+            let key = modelDirectory.standardizedFileURL.path
+            if let entry = lock.withLock({ entries[key] }),
+               entry.watched.map({ Self.stamp($0, fileManager) }) == entry.stamps
+            {
+                return entry.result
+            }
+            let (result, watched) = Whisper.ModelCheck.check(modelDirectory: modelDirectory, fileManager: fileManager)
+            let entry = Entry(watched: watched, stamps: watched.map { Self.stamp($0, fileManager) }, result: result)
+            lock.withLock { entries[key] = entry }
+            return result
+        }
+
+        /// nil for a path that is not there, which is a fact the verdict rests on too.
+        private static func stamp(_ url: URL, _ fileManager: FileManager) -> Stamp? {
+            guard let attributes = try? fileManager.attributesOfItem(atPath: url.path) else { return nil }
+            return Stamp(
+                modified: attributes[.modificationDate] as? Date,
+                size: (attributes[.size] as? NSNumber)?.intValue
+            )
+        }
+    }
+}
+
 extension Whisper.ModelCheck.Failure {
     var message: String {
         switch self {
@@ -213,7 +296,7 @@ extension Whisper.ModelCheck {
                 self = .unset
                 return
             }
-            switch Whisper.ModelCheck.evaluate(modelDirectory: URL(fileURLWithPath: path), fileManager: fileManager) {
+            switch Whisper.ModelCheck.Cache.shared.evaluate(modelDirectory: URL(fileURLWithPath: path), fileManager: fileManager) {
             case .success: self = .found
             case let .failure(failure): self = .failed(failure.message)
             }

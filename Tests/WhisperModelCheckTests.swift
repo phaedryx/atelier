@@ -296,6 +296,61 @@ final class WhisperModelCheckTests: XCTestCase {
         XCTAssertFalse(Whisper.ModelCheck.Failure.tokenizerUnreadable.message.isEmpty)
     }
 
+    // MARK: - The cache
+
+    /// Counts reads of tokenizer.json, the multi-megabyte file a hold would
+    /// otherwise parse on the main thread every time.
+    private final class CountingFileManager: FileManager {
+        var tokenizerReads = 0
+
+        override func contents(atPath path: String) -> Data? {
+            if path.hasSuffix("/tokenizer.json") {
+                tokenizerReads += 1
+            }
+            return super.contents(atPath: path)
+        }
+    }
+
+    func testCacheDoesNotReparseAnUnchangedTokenizer() throws {
+        let l = try defaultLayout()
+        let fm = CountingFileManager()
+        let cache = Whisper.ModelCheck.Cache()
+        let expected = Whisper.ModelCheck.evaluate(modelDirectory: l.model)
+        XCTAssertEqual(cache.evaluate(modelDirectory: l.model, fileManager: fm), expected)
+        XCTAssertEqual(cache.evaluate(modelDirectory: l.model, fileManager: fm), expected)
+        XCTAssertEqual(fm.tokenizerReads, 1, "the second check reuses the first verdict")
+    }
+
+    func testCacheRechecksWhenTheTokenizerChanges() throws {
+        let l = try defaultLayout()
+        let fm = CountingFileManager()
+        let cache = Whisper.ModelCheck.Cache()
+        _ = cache.evaluate(modelDirectory: l.model, fileManager: fm)
+        try touch(l.hfBase.appendingPathComponent("models/openai/whisper-tiny/tokenizer.json"), contents: "{\"model\":")
+        XCTAssertEqual(cache.evaluate(modelDirectory: l.model, fileManager: fm), .failure(.tokenizerUnreadable))
+        XCTAssertEqual(fm.tokenizerReads, 2)
+    }
+
+    /// A tokenizer appearing earlier in WhisperKit's search order changes
+    /// which one loads, so its absence is part of what the verdict rests on.
+    func testCacheRechecksWhenAnEarlierCandidateAppears() throws {
+        // Outside the model directory, so its own modification date does not move.
+        let l = try defaultLayout(tokenizerRepo: nil)
+        try addTokenizer(in: l.model)
+        let cache = Whisper.ModelCheck.Cache()
+        XCTAssertEqual(cache.evaluate(modelDirectory: l.model), .success(.init(modelPath: l.model.path, tokenizerFolder: l.hfBase.path)))
+        try touch(l.hfBase.appendingPathComponent("models/openai/whisper-tiny/tokenizer.json"), contents: "")
+        XCTAssertEqual(cache.evaluate(modelDirectory: l.model), .failure(.tokenizerUnreadable))
+    }
+
+    func testCacheRechecksWhenAComponentGoes() throws {
+        let l = try defaultLayout()
+        let cache = Whisper.ModelCheck.Cache()
+        _ = cache.evaluate(modelDirectory: l.model)
+        try fm.removeItem(at: l.model.appendingPathComponent("AudioEncoder.mlmodelc"))
+        XCTAssertEqual(cache.evaluate(modelDirectory: l.model), .failure(.missingComponent("AudioEncoder")))
+    }
+
     // MARK: - Status (the Settings caption and whether Enable is allowed)
 
     func testUnsetPathIsUnsetAndDisallowsEnabling() {
