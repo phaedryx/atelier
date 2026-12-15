@@ -428,6 +428,7 @@ struct EditorView: View {
         if let monitor = finderKeyMonitor {
             NSEvent.removeMonitor(monitor)
             finderKeyMonitor = nil
+            EditorFinderVisibility.openCount -= 1
         }
     }
 
@@ -439,41 +440,48 @@ struct EditorView: View {
     /// them before SwiftUI's focus system).
     private func installFinderKeyMonitor() {
         guard finderKeyMonitor == nil else { return }
+        // Through `reportingSwallowed`: the finder swallows plain keys too, and
+        // a key-down hidden from hold-to-speak would let a chord begin a hold.
         finderKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard isFinderOpen else { return event }
-            if let chars = event.charactersIgnoringModifiers {
-                switch chars {
-                case "\u{1b}": // Escape
-                    closeFileFinder()
-                    return nil
-                case "\r", "\n": // Return
-                    openSelectedFinderResult()
-                    return nil
-                case "\u{F700}", "\u{F701}": // Up / Down arrow
-                    moveFinderSelection(chars == "\u{F700}" ? -1 : 1)
-                    return nil
-                case "\u{7f}", "\u{08}": // Delete / Backspace
-                    if !finderQuery.isEmpty {
-                        finderQuery.removeLast()
-                    }
-                    return nil
-                default:
-                    let flags = event.modifierFlags
-                    if flags.contains(.command), chars.lowercased() == "v" {
-                        appendPasteboardText()
-                        return nil
-                    }
-                    // Plain printable characters: append and never let them
-                    // reach the field editor (which would double-insert).
-                    if flags.intersection([.command, .option, .control]).isEmpty, !chars.isEmpty {
-                        finderQuery.append(chars)
-                        return nil
-                    }
-                    return event
-                }
-            }
-            return event
+            WhisperKeyMonitor.reportingSwallowed(event, finderKeyDown)
         }
+        EditorFinderVisibility.openCount += 1
+    }
+
+    private func finderKeyDown(_ event: NSEvent) -> NSEvent? {
+        guard isFinderOpen else { return event }
+        if let chars = event.charactersIgnoringModifiers {
+            switch chars {
+            case "\u{1b}": // Escape
+                closeFileFinder()
+                return nil
+            case "\r", "\n": // Return
+                openSelectedFinderResult()
+                return nil
+            case "\u{F700}", "\u{F701}": // Up / Down arrow
+                moveFinderSelection(chars == "\u{F700}" ? -1 : 1)
+                return nil
+            case "\u{7f}", "\u{08}": // Delete / Backspace
+                if !finderQuery.isEmpty {
+                    finderQuery.removeLast()
+                }
+                return nil
+            default:
+                let flags = event.modifierFlags
+                if flags.contains(.command), chars.lowercased() == "v" {
+                    appendPasteboardText()
+                    return nil
+                }
+                // Plain printable characters: append and never let them
+                // reach the field editor (which would double-insert).
+                if flags.intersection([.command, .option, .control]).isEmpty, !chars.isEmpty {
+                    finderQuery.append(chars)
+                    return nil
+                }
+                return event
+            }
+        }
+        return event
     }
 
     private func appendPasteboardText() {
@@ -700,5 +708,19 @@ struct EditorView: View {
         guard saved.hasPrefix(boundary) else { return nil }
         let relative = String(saved.dropFirst(boundary.count))
         return relative.isEmpty ? nil : relative
+    }
+}
+
+/// Whether an editor's ⌘P finder is open, for the hold-to-speak monitor's Esc
+/// (`Whisper.EscapeGate`). A count of installed finder key monitors rather
+/// than a flag, so one editor closing its finder cannot clear another's; the
+/// monitor exists exactly while its finder is open. A static for the reason
+/// `CommandPaletteVisibility` is: its reader is an `NSEvent` monitor closure.
+@MainActor
+enum EditorFinderVisibility {
+    static var openCount = 0
+
+    static var isShowing: Bool {
+        openCount > 0
     }
 }

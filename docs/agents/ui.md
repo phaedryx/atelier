@@ -387,7 +387,13 @@ When adding, removing, or changing keyboard shortcuts:
    (Cmd+1-9, Cmd+L) and `ContentView.commandKeyAction` (Cmd+[/], Cmd+Shift+{/},
    Cmd+W). A chord one of those swallows never reaches a menu item, so adding it
    to the menu alone does nothing.
-7. Both monitors ask **`KeyMonitorGate`** first, and a new monitor must too. The
+7. Both monitors run their body through **`WhisperKeyMonitor.reportingSwallowed`**,
+   and so does the editor's ⌘P finder monitor; a new monitor that can return
+   nil for a key-down must too. A monitor that swallows a key-down before the
+   hold-to-speak monitor runs hides it, and the hold it should have cancelled
+   as a chord — Right Command + 2 — went on to record silence and send
+   Whisper's "Thank you." with a Return.
+8. Both monitors ask **`KeyMonitorGate`** first, and a new monitor must too. The
    monitors are local, so they see key-downs in sheets, behind alerts and while
    the palette has focus; acting on all of them is how ⌘W in the New Workstream
    sheet closed the Execution tab behind it and stopped the dev stack. The gate
@@ -466,3 +472,38 @@ Navigation:
 External apps — open the current workstream's directory:
 - **Cmd+Option+B**: External browser
 - **Cmd+Option+T**: External terminal
+
+Hold key — not a chord, and in no menu or monitor list above:
+- **Hold Right Option** (default; Right Command or Right Control in Settings),
+  0.2 s or more, in a focused terminal pane: dictate. A tap or a chord is an
+  ordinary modifier, so Right Option still types é.
+
+## Dictation
+
+Settings ▸ Integrations ▸ Whisper. Atelier never downloads a model; enabling
+needs a valid local WhisperKit model directory. Release with Send on release on
+sends text plus Return to the pane; off, the Dictation Client stays editable
+(Enter inserts without Return, Esc discards).
+
+- **`WhisperKeyMonitor` swallows one event: an Esc that cancels a
+  transcribing take.** Otherwise a tap or chord must reach the terminal
+  untouched, so it only observes the modifier and starts or cancels dictation.
+  A first take's client never has the keyboard, so without that one exception
+  Esc during transcribing reached the pane, interrupted the agent, and the
+  transcript arrived anyway. It is consumed only when `Whisper.EscapeGate`
+  finds no palette, sheet, modal or editor finder up (`KeyMonitorGate`'s
+  values plus `EditorFinderVisibility`); with one up, the Esc is that UI's and
+  the take continues. Do not widen it.
+- **Its targeting gate is `Whisper.TargetGate`, not `KeyMonitorGate`.**
+  `KeyMonitorGate` refuses a text field holding the keyboard, and the Settings
+  Try-it field is one, in the same main window. Reusing it would make Try it
+  unreachable.
+- **Agent-pane detection is `TerminalSurfaceCache.isAgentSurface`**, which is
+  keyed by the workstream's own id. `TerminalView.workstreamID` holds the
+  *surface* id, so comparing it to a workstream id never matches.
+- **WhisperKit runs in the `AtelierWhisper.xpc` service**, so a crash there
+  cannot take down the terminals; the app shows the error dot and the next hold
+  reconnects.
+- Indicator dot: flashing amber is preparing the model, red recording, pulsing
+  red transcribing, orange warning an error (reason in the tooltip and Settings'
+  "Last attempt").

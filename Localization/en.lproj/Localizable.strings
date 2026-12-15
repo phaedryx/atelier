@@ -790,3 +790,43 @@
    reads "1 workstreams" aloud for a single-workstream project — so it lives in
    Localizable.stringsdict, which takes precedence over this file for a key
    present in both. */
+
+/* Whisper dictation */
+"Right Option" = "Right Option";
+"Right Command" = "Right Command";
+"Right Control" = "Right Control";
+"Not a directory." = "Not a directory.";
+"No %@ in this directory." = "No %@ in this directory.";
+"No tokenizer.json found for this model." = "No tokenizer.json found for this model.";
+"The tokenizer for this model is unreadable or incomplete." = "The tokenizer for this model is unreadable or incomplete.";
+"Choose a model directory in Settings." = "Choose a model directory in Settings.";
+"The model failed to load: %@" = "The model failed to load: %@";
+"The microphone could not start." = "The microphone could not start.";
+"No speech detected." = "No speech detected.";
+"Atelier has no microphone access. Allow it in System Settings ▸ Privacy & Security ▸ Microphone." = "Atelier has no microphone access. Allow it in System Settings ▸ Privacy & Security ▸ Microphone.";
+"The agent is waiting on a permission prompt." = "The agent is waiting on a permission prompt.";
+"The terminal pane is gone." = "The terminal pane is gone.";
+"Transcription failed: %@" = "Transcription failed: %@";
+"The transcription service stopped unexpectedly." = "The transcription service stopped unexpectedly.";
+"Transcription took too long." = "Transcription took too long.";
+"Dictated text" = "Dictated text";
+"Listening…" = "Listening…";
+"Transcribing…" = "Transcribing…";
+"Whisper" = "Whisper";
+"Enable hold-to-speak" = "Enable hold-to-speak";
+"Dictate into the focused terminal pane." = "Dictate into the focused terminal pane.";
+"Model" = "Model";
+"Choose…" = "Choose…";
+"No model directory chosen." = "No model directory chosen.";
+"Model files and tokenizer found" = "Model files and tokenizer found";
+"Choose a WhisperKit model directory" = "Choose a WhisperKit model directory";
+"Hold key" = "Hold key";
+"Hold" = "Hold";
+"Send on release" = "Send on release";
+"Send and submit when you let go. Off: edit, then Enter." = "Send and submit when you let go. Off: edit, then Enter.";
+"Try it" = "Try it";
+"Click here, then hold %@ and speak…" = "Click here, then hold %@ and speak…";
+"Last attempt: %@" = "Last attempt: %@";
+"Dictate into the focused terminal" = "Dictate into the focused terminal";
+"Dictation" = "Dictation";
+"Right Option by default; set in Settings" = "Right Option by default; set in Settings";

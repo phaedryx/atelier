@@ -127,6 +127,14 @@ struct HelpView: View {
                     } header: {
                         ShortcutSectionHeader(title: "External Apps", description: "Opens the current workstream directory")
                     }
+
+                    Section {
+                        // The key is configurable (Settings ▸ Integrations ▸ Whisper), so
+                        // no glyph: "Hold" stands for whichever modifier is chosen.
+                        ShortcutRow(word: Text("Hold"), cmd: false, description: "Dictate into the focused terminal")
+                    } header: {
+                        ShortcutSectionHeader(title: "Dictation", description: "Right Option by default; set in Settings")
+                    }
                 }
                 .formStyle(.grouped)
                 .scrollDisabled(true)
@@ -158,7 +166,10 @@ private struct ShortcutSectionHeader: View {
 private struct ShortcutRow: View {
     /// The key glyph itself, and deliberately not localized — `Text(verbatim:)`
     /// says so rather than leaving it to the `String` overload to do silently.
-    let keys: String
+    var keys: String = ""
+    /// A word in place of a glyph ("Hold"), which is language and so is
+    /// localized: passed as a `Text` built from a literal key.
+    var word: Text?
     var ctrl: Bool = false
     var option: Bool = false
     var shift: Bool = false
@@ -180,7 +191,11 @@ private struct ShortcutRow: View {
                 if shift {
                     Image(systemName: "shift")
                 }
-                Text(verbatim: keys)
+                if let word {
+                    word
+                } else {
+                    Text(verbatim: keys)
+                }
             }
             .font(.system(size: 12, design: .monospaced))
             .foregroundStyle(.secondary)

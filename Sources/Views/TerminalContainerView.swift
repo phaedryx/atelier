@@ -2958,6 +2958,22 @@ final class TerminalSurfaceCache: ObservableObject {
         surfaces[id]
     }
 
+    /// The id this cache holds `view` under, or nil for a view it does not
+    /// own. The reverse of `existingSurface(for:)`, for the dictation gate,
+    /// which starts from the first responder. A linear scan: a handful of
+    /// surfaces, read once per hold-key press.
+    func surfaceID(of view: TerminalView) -> UUID? {
+        surfaces.first { $0.value === view }?.key
+    }
+
+    /// Whether `surfaceID` is a workstream's Coding Agent surface — the one
+    /// surface whose id *is* its workstream's id. `TerminalView.workstreamID`
+    /// cannot answer this: it holds the view's own surface id for every tab.
+    /// Agents opened with `open_agent_tab` are terminal tabs and answer false.
+    func isAgentSurface(_ surfaceID: UUID) -> Bool {
+        workspaceModels[surfaceID] != nil
+    }
+
     func removeSurface(for id: UUID) {
         if let view = surfaces.removeValue(forKey: id) {
             view.destroy()

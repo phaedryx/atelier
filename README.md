@@ -219,6 +219,7 @@ from.
 | ⌘⌥B | Open in external browser |
 | ⌘⌥T | Open in external terminal |
 | ⇧drag | Select in a terminal, over a TUI that has grabbed the mouse |
+| Hold Right ⌥ (≥ 0.2 s) | Dictate into the focused terminal pane (key and behaviour in Settings → Integrations → Whisper) |
 
 ⌘⌥← / ⌘⌥→ and ⌘⇧[ / ⌘⇧] do the same thing: the bracket chords are read off a
 key monitor, and the menu's own Previous Tab / Next Tab items carry the arrow

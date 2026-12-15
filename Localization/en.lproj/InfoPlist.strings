@@ -26,7 +26,7 @@
 "NSLocationUsageDescription" = "A program running within Atelier would like to access your location information.";
 
 /* Privacy - Microphone */
-"NSMicrophoneUsageDescription" = "A program running within Atelier would like to use your microphone.";
+"NSMicrophoneUsageDescription" = "Atelier uses the microphone for hold-to-speak dictation, and programs running within Atelier may also request it.";
 
 /* Privacy - Motion */
 "NSMotionUsageDescription" = "A program running within Atelier would like to access motion data.";
