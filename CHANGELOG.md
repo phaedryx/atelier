@@ -4,6 +4,43 @@ Atelier was forked from [Factory Floor](https://github.com/alltuner/factoryfloor
 at v0.1.79. Everything below that release is Factory Floor's history; those links
 point at the upstream repository.
 
+## [0.3.1](https://github.com/phaedryx/atelier/compare/v0.3.0...v0.3.1) (2026-12-14)
+
+### Features
+
+* **whisper:** hold-to-speak dictation into terminal panes. Hold Right Option
+  (or Right Command or Right Control, chosen in Settings) for a moment and
+  speak. The live transcript appears in a palette-style Dictation Client panel.
+  When you let go, the text goes to the pane that had focus when you pressed the
+  key. With **Send on release** on, it is typed and submitted. With it off, the
+  panel stays open for editing, Enter inserts the text and Esc discards it. A
+  tap or a chord is still an ordinary modifier, so Right Option+e still types é.
+  Transcription runs locally with WhisperKit and never touches the network.
+  Atelier does not download a model: to turn dictation on, open
+  **Settings ▸ Integrations ▸ Whisper**, point it at a local WhisperKit model
+  directory (tested with `openai_whisper-tiny` and
+  `openai_whisper-large-v3-v20240930_turbo_632MB`), and enable it. The model
+  check also validates the tokenizer, and a Try-it field and a Last attempt
+  caption let you test it there. macOS asks for microphone access on first
+  use. A Coding Agent stopped at a permission prompt is never sent anything;
+  the text stays on screen with a warning. Esc while transcribing cancels the
+  take, unless a palette, sheet, modal or editor finder is open, which keep
+  their Esc. A hold with nothing said does nothing: each clip is first checked
+  by macOS's built-in sound classifier, so silence is never sent to Whisper and
+  large models no longer turn it into "Thank you.", caption tags like
+  `[BLANK_AUDIO]` and `(keyboard clicking)` are removed, and a transcript of
+  bare punctuation counts as nothing said. WhisperKit runs in its own XPC
+  service, so a model crash cannot take the terminals down, and the next hold
+  reconnects. Known limits: an Esc pressed in another text field while a take
+  is transcribing cancels the take, and an Esc cancel does not stop a final
+  transcription already running in the service, so the next one waits for it
+  (#258).
+
+### Build System
+
+* **whisper:** WhisperKit (`argmax-oss-swift` 1.1.1) is a new Swift package
+  dependency. Only the embedded `AtelierWhisper.xpc` target links it (#258).
+
 ## [0.3.0](https://github.com/phaedryx/atelier/compare/v0.2.7...v0.3.0) (2026-12-10)
 
 ### ⚠ BREAKING CHANGES
